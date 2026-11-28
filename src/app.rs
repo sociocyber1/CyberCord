@@ -96,6 +96,8 @@ struct PeerView {
 struct FriendView {
     name: String,
     online: bool,
+    /// Wrote to me first by my handle; not accepted yet.
+    request: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -276,6 +278,10 @@ pub struct CyberApp {
     show_downloads: bool,
     /// open in-app document ("Words matter" etc.) and when the last hint toast was shown
     doc_open: Option<Doc>,
+    /// My direct messages waiting for the recipient's confirmation / confirmed.
+    outbox: HashSet<String>,
+    delivered: HashSet<String>,
+    ready_at: Option<Instant>,
     /// A document picture opened full-screen (its stem).
     doc_zoom: Option<String>,
     /// editing one of my messages: (channel, message id, new version index) and the draft it replaced
@@ -470,6 +476,9 @@ impl CyberApp {
             transfers: Vec::new(),
             show_downloads: false,
             doc_open: None,
+            outbox: HashSet::new(),
+            delivered: HashSet::new(),
+            ready_at: None,
             doc_zoom: None,
             editing: None,
             edit_draft: String::new(),
@@ -679,6 +688,7 @@ impl CyberApp {
                     self.profiles.insert(p.peer.clone(), p);
                 }
                 UiEvent::Ready { peer_id, name } => {
+                    self.ready_at = Some(Instant::now());
                     self.self_id = peer_id;
                     self.self_name = name;
                     self.recompute_safety();
@@ -692,7 +702,33 @@ impl CyberApp {
                     if online {
                         self.resync = true;
                     }
-                    self.friends.insert(peer_id, FriendView { name, online });
+                    let request = self.friends.get(&peer_id).map(|f| f.request).unwrap_or(false);
+                    self.friends.insert(peer_id, FriendView { name, online, request });
+                }
+                UiEvent::DmRequest { peer_id, name } => {
+                    let online = self.friends.get(&peer_id).map(|f| f.online).unwrap_or(false);
+                    let fresh = !self.friends.contains_key(&peer_id) || !self.friends.get(&peer_id).map(|f| f.request).unwrap_or(false);
+                    self.friends.insert(peer_id.clone(), FriendView { name: name.clone(), online, request: true });
+                    if fresh && self.ready_at.map(|t| t.elapsed().as_secs() > 3).unwrap_or(false) {
+                        let m = self.t("dmreq_toast").replace("{name}", &name);
+                        self.toast(m);
+                        self.play_sfx(crate::sounds::Sfx::Message);
+                    }
+                }
+                UiEvent::Delivered(ids) => {
+                    for i in ids {
+                        self.outbox.remove(&i);
+                        self.delivered.insert(i);
+                    }
+                }
+                UiEvent::Outbox(ids) => {
+                    self.outbox = ids.into_iter().collect();
+                }
+                UiEvent::Unfriend(peer) => {
+                    self.friends.remove(&peer);
+                    if self.dm_open.as_deref() == Some(peer.as_str()) {
+                        self.dm_open = None;
+                    }
                 }
                 UiEvent::Net(n) => self.net = n,
                 UiEvent::BlobProgress { hash, got, total } => {
@@ -1005,6 +1041,9 @@ impl CyberApp {
         if let Some(l) = open_link {
             if let Some(stem) = l.strip_prefix("zoom:") {
                 self.doc_zoom = Some(stem.to_string());
+            } else if l.ends_with(".html") {
+                let stem = l.rsplit('/').next().unwrap_or(&l).trim_end_matches(".html").to_string();
+                self.open_web_page(&stem);
             } else {
                 self.open_builtin_pdf(&l);
             }
@@ -1095,6 +1134,23 @@ impl CyberApp {
         });
         ctx.request_repaint();
         true
+    }
+
+    /// Open a built-in 3D page (Atom-Generator, Seed-Generator) in the browser.
+    /// The page is written to the data folder with three.js and the brand font
+    /// inside, so it works without internet, on Linux and Windows alike.
+    fn open_web_page(&mut self, name: &str) {
+        let Some(html) = web_page(name) else { return };
+        let dir = cybercord_node::store::data_dir().join("web");
+        let path = dir.join(format!("{name}.html"));
+        match std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, html)) {
+            Ok(()) => {
+                open_path(&path);
+                let m = self.t("web_opened").to_string();
+                self.toast(m);
+            }
+            Err(e) => self.toast(format!("{}: {e}", path.display())),
+        }
     }
 
     fn open_builtin_pdf(&mut self, file: &str) {
@@ -1733,9 +1789,15 @@ impl CyberApp {
                             _ => None,
                         };
                         if let Some(d) = start_doc {
-                            if ui.link(RichText::new(self.t("atom_start")).small()).clicked() {
-                                self.doc_open = Some(d);
-                            }
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.link(RichText::new(self.t("atom_start")).small()).clicked() {
+                                    self.doc_open = Some(d);
+                                }
+                                let key = if server.slug == "seed-generator" { "web_seed" } else { "web_atom" };
+                                if ui.link(RichText::new(self.t(key)).small()).on_hover_text(self.t("web_tip")).clicked() {
+                                    self.open_web_page(server.slug);
+                                }
+                            });
                         }
                     });
                 });
@@ -1965,16 +2027,18 @@ impl CyberApp {
         if self.friends.is_empty() {
             ui.colored_label(th().ink2, self.t("no_friends"));
         }
-        let mut list: Vec<(String, String, bool, String)> = self
+        let mut list: Vec<(String, String, bool, String, bool)> = self
             .friends
             .iter()
             .map(|(p, f)| {
                 let st = self.status_of(p);
-                (p.clone(), f.name.clone(), f.online && st != "offline", st)
+                (p.clone(), f.name.clone(), f.online && st != "offline", st, f.request)
             })
             .collect();
-        list.sort_by(|a, b| b.2.cmp(&a.2).then(a.1.to_lowercase().cmp(&b.1.to_lowercase())));
-        for (peer, name, on, st) in list {
+        // people who wrote first (not accepted yet) on top, then online, then by name
+        list.sort_by(|a, b| b.4.cmp(&a.4).then(b.2.cmp(&a.2)).then(a.1.to_lowercase().cmp(&b.1.to_lowercase())));
+        let req_label = self.t("dmreq_badge");
+        for (peer, name, on, st, request) in list {
             let selected = self.dm_open.as_deref() == Some(peer.as_str());
             ui.horizontal(|ui| {
                 let dotc = if !on { th().line } else { status_color(&st).unwrap_or(th().green) };
@@ -1983,7 +2047,9 @@ impl CyberApp {
                     if ui.selectable_label(selected, RichText::new(&name).color(if on { th().ink } else { th().ink2 })).clicked() {
                         self.dm_open = Some(peer.clone());
                     }
-                    if on && !st.is_empty() && st != "online" {
+                    if request {
+                        ui.label(RichText::new(req_label).color(th().accent).size(11.0).b());
+                    } else if on && !st.is_empty() && st != "online" {
                         ui.colored_label(th().ink2, RichText::new(self.status_label(&st)).size(11.0));
                     }
                 });
@@ -2211,6 +2277,25 @@ impl CyberApp {
                 }
             }
         });
+        if ch.is_dm() && self.friends.get(&ch.channel).map(|f| f.request).unwrap_or(false) {
+            let who = self.friend_name(&ch.channel);
+            let (txt, acc, blk, acc_tip) = (self.t("dmreq_text").replace("{name}", &who), self.t("dmreq_accept"), self.t("dmreq_block"), self.t("dmreq_accept_tip"));
+            egui::Frame::none().fill(th().accent.gamma_multiply(0.10)).stroke(Stroke::new(1.0, th().accent.gamma_multiply(0.5))).rounding(Rounding::same(10.0)).inner_margin(egui::Margin::same(10.0)).show(ui, |ui| {
+                ui.add(egui::Label::new(RichText::new(txt).color(th().ink)).wrap());
+                ui.horizontal(|ui| {
+                    if ui.add(egui::Button::new(RichText::new(acc).color(th().on_accent).b()).fill(th().green).rounding(Rounding::same(8.0))).on_hover_text(acc_tip).clicked() {
+                        let _ = self.handle.cmd_tx.send(Cmd::AcceptContact(ch.channel.clone()));
+                        if let Some(f) = self.friends.get_mut(&ch.channel) {
+                            f.request = false;
+                        }
+                    }
+                    if ui.add(egui::Button::new(RichText::new(blk).color(th().red)).fill(th().card).rounding(Rounding::same(8.0))).clicked() {
+                        let _ = self.handle.cmd_tx.send(Cmd::BlockContact(ch.channel.clone()));
+                    }
+                });
+            });
+            ui.add_space(4.0);
+        }
         if let Some(b) = ch.guild.strip_prefix("city.").and_then(cybercord_node::city::branch) {
             // the goal of the channel, shown on entering
             let ru = matches!(self.lang, Lang::Ru | Lang::Uk);
@@ -2261,6 +2346,13 @@ impl CyberApp {
                 ui.horizontal(|ui| {
                     ui.set_min_height(22.0);
                     ui.colored_label(th().ink2, RichText::new(clock(m.ts_ms)).small());
+                    if ch.is_dm() && mine {
+                        if self.outbox.contains(&m.id) {
+                            ui.label(RichText::new("◷").color(th().ink2).small()).on_hover_text(self.t("dm_pending_tip"));
+                        } else if self.delivered.contains(&m.id) {
+                            ui.label(RichText::new("✓").color(th().green_text).small()).on_hover_text(self.t("dm_delivered_tip"));
+                        }
+                    }
                     let nresp = ui.add(egui::Label::new(RichText::new(&m.name).color(if mine { th().accent } else { th().ink }).b()).sense(egui::Sense::click()));
                     if let Some(code) = self.user_code(&m.from) {
                         ui.label(RichText::new(format!("[{code}]")).color(th().ink2).size(10.5).monospace());
@@ -3256,8 +3348,8 @@ impl CyberApp {
                 Some((peer_id, _)) if peer_id == self.self_id => self.add_msg = self.t("own_code").to_string(),
                 Some((peer_id, addrs)) => {
                     let name = if self.add_name.trim().is_empty() { short(&peer_id) } else { self.add_name.trim().to_string() };
-                    let _ = self.handle.cmd_tx.send(Cmd::AddFriend(Friend { peer_id: peer_id.clone(), name: name.clone(), addrs }));
-                    self.friends.entry(peer_id.clone()).or_insert(FriendView { name: name.clone(), online: false });
+                    let _ = self.handle.cmd_tx.send(Cmd::AddFriend(Friend { peer_id: peer_id.clone(), name: name.clone(), addrs, ..Default::default() }));
+                    self.friends.entry(peer_id.clone()).or_insert(FriendView { name: name.clone(), online: false, request: false });
                     self.add_msg = self.t("added").replace("{name}", &name);
                     self.add_code.clear();
                     self.add_name.clear();
@@ -6838,9 +6930,15 @@ impl CyberApp {
 
     /// Add as friend (if needed) and open the conversation.
     fn befriend(&mut self, peer: &str, name: &str, open_dm: bool) {
+        if self.friends.get(peer).map(|f| f.request).unwrap_or(false) && !open_dm {
+            let _ = self.handle.cmd_tx.send(Cmd::AcceptContact(peer.to_string()));
+            if let Some(f) = self.friends.get_mut(peer) {
+                f.request = false;
+            }
+        }
         if !self.friends.contains_key(peer) {
-            let _ = self.handle.cmd_tx.send(Cmd::AddFriend(Friend { peer_id: peer.to_string(), name: name.to_string(), addrs: Vec::new() }));
-            self.friends.insert(peer.to_string(), FriendView { name: name.to_string(), online: false });
+            let _ = self.handle.cmd_tx.send(Cmd::AddFriend(Friend { peer_id: peer.to_string(), name: name.to_string(), addrs: Vec::new(), ..Default::default() }));
+            self.friends.insert(peer.to_string(), FriendView { name: name.to_string(), online: false, request: false });
             let m = self.t("added").replace("{name}", name);
             self.toast(m);
         }
@@ -7551,6 +7649,27 @@ fn human_size(b: u64) -> String {
     }
 }
 
+const THREE_CDN: &str = r#"<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>"#;
+
+/// A built-in 3D page made self-contained: three.js inline instead of the CDN,
+/// Montserrat (the brand font) inline for offline use.
+fn web_page(name: &str) -> Option<String> {
+    use base64::Engine;
+    let html = match name {
+        "atom-generator" => include_str!("../docs/web/atom-generator.html"),
+        "seed-generator" => include_str!("../docs/web/seed-generator.html"),
+        _ => return None,
+    };
+    let three = include_str!("../assets/web/three.min.js");
+    let font = base64::engine::general_purpose::STANDARD.encode(include_bytes!("../assets/fonts/Montserrat-Regular.ttf"));
+    let mut script = String::with_capacity(three.len() + 20);
+    script.push_str("<script>");
+    script.push_str(three);
+    script.push_str("</script>");
+    let face = ["<style>@font-face{font-family:Montserrat;font-weight:400;src:url(data:font/ttf;base64,", &font, ") format('truetype')}</style></head>"].concat();
+    Some(html.replacen(THREE_CDN, &script, 1).replacen("</head>", &face, 1))
+}
+
 /// Open a file or folder with the system's default app.
 fn open_path(p: &std::path::Path) {
     #[cfg(windows)]
@@ -7703,5 +7822,20 @@ mod autostart_tests {
         assert!(t.contains("--minimized") && t.contains("--name \"Тест\"") && t.starts_with("[Desktop Entry]"), "{t}");
         super::set_autostart(false, "Тест").unwrap();
         assert!(!f.exists());
+    }
+}
+
+#[cfg(test)]
+mod web_tests {
+    #[test]
+    fn web_pages_are_self_contained() {
+        for name in ["atom-generator", "seed-generator"] {
+            let p = super::web_page(name).unwrap();
+            assert!(!p.contains("cdnjs.cloudflare.com"), "{name}: three.js still from the internet");
+            assert!(p.contains("THREE"), "{name}: three.js missing");
+            assert!(p.contains("font-family:Montserrat"), "{name}: brand font missing");
+            assert!(p.len() > 600_000);
+        }
+        assert!(super::web_page("nope").is_none());
     }
 }

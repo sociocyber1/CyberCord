@@ -1,0 +1,521 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Seed-Generator: путь томата</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@600;800&family=Inter:wght@400;600&family=Montserrat:wght@400&display=swap" rel="stylesheet">
+<style>
+/* VOICE: спокойная теплица и честная биология — «известно» и «гипотеза» подписаны
+   IDEA: дневник роста: ползунок дней ведёт томат от семени до новых семян
+   PICTURE: 3D-куст в NFT-лотке с потоками воды, минералов, CO₂ и сахара
+   COLOUR and TYPE: тёплая бумага теплицы, лист #3a8f3a, томат #d9381e, вода #2b78d0; Manrope + Inter, бренд — Montserrat
+   LAYOUT: 3D-рост → фракталы (L-система и подсолнух) → машина для семян → с чего начать */
+:root{color-scheme:light dark;--bg:light-dark(#f4f1e8,#0e1611);--bg2:light-dark(#fffdf7,#16221a);--ink:light-dark(#1d2b1f,#e8efe5);--ink2:light-dark(#566258,#a7b5a8);--line:light-dark(#ddd6c4,#2a3a2e);--leaf:#3a8f3a;--tom:#d9381e;--water:#2b78d0;--sun:#e9b820;--stage:light-dark(#e9efe2,#101b14)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:Manrope,Inter,sans-serif;line-height:1.08;text-wrap:balance;margin:0 0 .4em}
+h1{font-size:clamp(30px,4.6vw,50px);font-weight:800}
+h2{font-size:clamp(26px,3.2vw,38px);font-weight:800}
+h3{font-size:19px;font-weight:600}
+p{margin:0 0 .8em;max-width:70ch}
+a{color:var(--water)}
+.band{padding:clamp(28px,4vw,64px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.brand{font-family:Montserrat,sans-serif;font-weight:400;letter-spacing:.24em;font-size:13px;color:var(--ink2)}
+.top{display:flex;flex-wrap:wrap;gap:8px 24px;justify-content:space-between;padding:18px max(5vw,16px) 0}
+.lead{color:var(--ink2);font-size:17px}
+.stage{position:relative;height:min(84vh,780px);min-height:540px;background:linear-gradient(180deg,light-dark(#dcebf4,#0b1520) 0,light-dark(#eef1e4,#0f1a12) 70%)}
+.stage canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+.lab{position:absolute;transform:translate(-50%,-120%);font-size:13px;font-weight:600;background:var(--bg2);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:2px 8px;white-space:nowrap;pointer-events:none;transition:opacity .3s}
+.hud{position:absolute;left:max(3vw,12px);bottom:max(3vw,12px);width:min(460px,calc(100% - 24px));background:color-mix(in srgb,var(--bg2) 88%,transparent);backdrop-filter:blur(8px);border:1px solid var(--line);border-radius:16px;padding:14px 16px}
+.day{font:800 30px/1 Manrope,sans-serif;color:var(--leaf);white-space:nowrap}
+.day small{font:400 14px Inter,sans-serif;color:var(--ink2);margin-left:8px}
+.hud h3{margin:6px 0 4px}
+.hud p{font-size:15px;margin:0}
+.bar{display:flex;gap:8px;align-items:center;margin-top:10px}
+input[type=range]{flex:1;width:100%;height:44px;accent-color:var(--leaf)}
+button{font:600 15px Inter,sans-serif;color:var(--ink);background:var(--bg2);border:1px solid var(--line);border-radius:12px;min-height:44px;padding:0 14px;cursor:pointer}
+button:hover{border-color:var(--leaf)}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--water);outline-offset:2px}
+button.go{background:var(--leaf);border-color:var(--leaf);color:#fff}
+.flows{position:absolute;right:max(3vw,12px);top:max(3vw,12px);display:flex;flex-direction:column;gap:6px;align-items:flex-end}
+.flows label{display:flex;gap:8px;align-items:center;font-size:14px;background:color-mix(in srgb,var(--bg2) 85%,transparent);border:1px solid var(--line);border-radius:10px;padding:6px 10px;cursor:pointer;min-height:36px}
+.flows input{width:18px;height:18px;accent-color:var(--leaf)}
+.dot{width:12px;height:12px;border-radius:50%;display:inline-block}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.chips button{min-height:32px;font-size:13px;font-weight:400;padding:0 10px;border-radius:9px}
+.chips button.on{border-color:var(--leaf);color:var(--leaf);font-weight:600}
+.grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:24px}
+.fig{position:relative;min-height:380px;border-radius:18px;overflow:hidden;background:var(--bg2);border:1px solid var(--line)}
+.fig>canvas,.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+.ctl{display:grid;grid-template-columns:auto minmax(0,1fr) 4.5em;gap:4px 12px;align-items:center;margin-top:12px;font-size:15px}
+.ctl output{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+select{font:16px Inter,sans-serif;min-height:44px;border-radius:10px;border:1px solid var(--line);background:var(--bg2);color:var(--ink);padding:0 10px;width:100%}
+code{font-size:14px;background:var(--stage);border-radius:6px;padding:1px 6px;overflow-wrap:anywhere}
+.note{font-size:14px;color:var(--ink2)}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,270px),1fr));gap:14px;margin-top:18px}
+.card{background:var(--bg2);border:1px solid var(--line);border-radius:16px;padding:14px 16px}
+.card p{font-size:15px;margin:0}
+.chip{display:inline-block;font-size:13px;font-weight:600;padding:2px 10px;border-radius:99px;margin:6px 0}
+.chip.ok{background:color-mix(in srgb,var(--leaf) 18%,transparent);color:var(--leaf)}
+.chip.no{background:color-mix(in srgb,var(--tom) 16%,transparent);color:var(--tom)}
+.mach{aspect-ratio:1000/400;min-height:0}
+.todo{list-style:none;padding:0;display:grid;gap:10px;max-width:900px}
+.todo label{display:flex;gap:12px;align-items:flex-start;background:var(--bg2);border:1px solid var(--line);border-radius:14px;padding:12px 16px;cursor:pointer}
+.todo input{width:22px;height:22px;margin-top:2px;accent-color:var(--leaf);flex:none}
+.todo input:checked+span{color:var(--ink2);text-decoration:line-through}
+.alt{background:var(--stage)}
+footer{padding:28px max(5vw,16px) 40px;color:var(--ink2);font-size:14px;border-top:1px solid var(--line)}
+footer li{margin:4px 0}
+@media(max-width:820px){.grid2{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.stage{height:82vh}.flows{top:8px;right:8px}.flows label{font-size:12px;padding:4px 8px;min-height:30px}.hud{padding:10px 12px}.hud p{font-size:14px}.day{font-size:24px}}
+</style>
+</head>
+<body>
+<div class="top"><span class="brand">SocioCyberneering Inc.</span><span class="lead">Seed-Generator · концепт</span></div>
+<section class="band" style="padding-bottom:18px"><div class="wrap">
+<h1>Путь томата: от семени до новых семян</h1>
+<p class="lead">Двигайте дни или нажмите «Рост». Включите потоки — увидите, как вода и минералы идут снизу, CO₂ входит из воздуха, а сахар уходит в плоды. Сроки — ориентиры: сорт и условия их меняют.</p>
+</div></section>
+
+<section class="stage" id="stage" aria-label="3D-рост томата в гидропонике">
+<canvas id="c3d"></canvas>
+<div id="labels"></div>
+<div class="flows" aria-label="Потоки">
+  <label><input type="checkbox" id="fWater" checked><span class="dot" style="background:#2b78d0"></span>вода</label>
+  <label><input type="checkbox" id="fMin" checked><span class="dot" style="background:#9b59d0"></span>минералы</label>
+  <label><input type="checkbox" id="fAir" checked><span class="dot" style="background:#555"></span>CO₂ и O₂</label>
+  <label><input type="checkbox" id="fSugar" checked><span class="dot" style="background:#f08a24"></span>сахар</label>
+</div>
+<div class="hud" aria-live="polite">
+  <div class="day" id="dayN">День 0<small id="stageN">набухание</small></div>
+  <h3 id="sName">Семя впитывает воду</h3>
+  <p id="sText"></p>
+  <div class="bar">
+    <button class="go" id="play">Рост</button>
+    <input type="range" id="day" min="0" max="112" step="0.1" value="0" aria-label="День">
+    <button id="speed" title="Скорость">×1</button>
+  </div>
+  <div class="chips" id="chips"></div>
+</div>
+</section>
+
+<section class="band"><div class="wrap">
+<h2>Фракталы: одно правило — целый куст</h2>
+<p class="lead">L-система Линденмайера (1968) — правило замены: каждый отрезок <b>F</b> превращается в маленький кустик. Повторите правило несколько раз — вырастет растение. Слева можно менять правило, угол и число шагов, справа — угол между новыми семечками подсолнуха.</p>
+<div class="grid2">
+  <div>
+    <div class="fig"><canvas id="ls"></canvas></div>
+    <div class="ctl">
+      <span>Растение</span><select id="lsPreset" style="grid-column:span 2"></select>
+      <span>Шагов</span><input type="range" id="lsN" min="1" max="7" value="4"><output id="lsNo">4</output>
+      <span>Угол</span><input type="range" id="lsA" min="10" max="40" step="0.5" value="22.5"><output id="lsAo">22,5°</output>
+      <span>Ветер</span><input type="range" id="lsW" min="0" max="12" step="0.5" value="0"><output id="lsWo">0°</output>
+    </div>
+    <p class="note" id="lsRule"></p>
+  </div>
+  <div>
+    <div class="fig"><canvas id="ph"></canvas></div>
+    <div class="ctl">
+      <span>Угол</span><input type="range" id="phA" min="130" max="145" step="0.01" value="137.51"><output id="phAo">137,51°</output>
+      <span>Семечек</span><input type="range" id="phN" min="50" max="1500" step="10" value="500"><output id="phNo">500</output>
+    </div>
+    <div class="chips"><button data-a="137.508">золотой 137,5°</button><button data-a="137">137°</button><button data-a="138.5">138,5°</button><button data-a="144">144° = 2/5 круга</button></div>
+    <p class="note">При золотом угле семечки ложатся плотно, без пустых лучей. Чуть другой угол — и появляются прямые «спицы» с пустотами. Дуади и Кудер (1992) показали, что такая укладка возникает сама: новый зачаток появляется там, где больше места. В растении это правило выполняет гормон ауксин.</p>
+  </div>
+</div>
+<div class="cards">
+  <div class="card"><h3>Романеско</h3><span class="chip ok">известно</span><p>Почки начинают становиться цветками, не достигают цели и превращаются в новые стебли — «стебли на стеблях» (Science, 2021).</p></div>
+  <div class="card"><h3>Сосуды — фрактальная сеть</h3><span class="chip ok">известно</span><p>Ветвящаяся сеть сосудов, заполняющая растение, предсказывает связь размера, массы и обмена веществ (West, Brown, Enquist, 1999).</p></div>
+  <div class="card"><h3>Где граница</h3><span class="chip no">важно</span><p>Растение похоже на фрактал лишь на нескольких уровнях. Правила записаны генами и гормонами, а свет, ветер и соседи меняют форму — попробуйте ползунок «Ветер».</p></div>
+</div>
+</div></section>
+
+<section class="band alt"><div class="wrap">
+<h2>Машина для семян</h2>
+<p class="lead">Собрать живое семя из молекул пока никто не умеет: нужна живая клетка с ДНК. Но «искусственные семена» делают с 1980-х: зародыш из пробирки упаковывают в шарик геля.</p>
+<div class="fig mach"><svg id="mach" viewBox="0 0 1000 400" role="img" aria-label="Линия искусственных семян из пяти станций"></svg></div>
+<div class="cards">
+  <div class="card"><h3>1 · Кусочек растения</h3><p>Лист или почка; поверхность стерилизуют, чтобы не выросли грибы и бактерии.</p></div>
+  <div class="card"><h3>2 · Стерильный биореактор</h3><p>Питательная среда и гормоны: клетки делятся и образуют зародыши (соматический эмбриогенез). Камера считает их и отбирает здоровые.</p></div>
+  <div class="card"><h3>3 · Капельница</h3><p>Зародыш в растворе альгината натрия (из бурых водорослей) капает в хлорид кальция — капля твердеет в шарик. В гель добавляют питание: «искусственный эндосперм».</p></div>
+  <div class="card"><h3>4 · Шарики-семена</h3><p>Промыть и хранить в холоде несколько недель. Так размножают растения без семян и редкие сорта.</p></div>
+  <div class="card"><h3>5 · Прорастание</h3><p>В гидропонике машины — и снова путь томата сверху. Контроллер (Rust на Orange Pi) ведёт журнал каждого семени.</p></div>
+  <div class="card"><h3>Гипотеза автора</h3><span class="chip no">гипотеза</span><p>Если форма растения — повторение правил, машина однажды сможет «писать» правила роста. Сегодня это селекция и генетика, а не синтез семени из атомов.</p></div>
+</div>
+</div></section>
+
+<section class="band"><div class="wrap">
+<h2>С чего начать</h2>
+<ul class="todo" id="todo"></ul>
+<p class="note">Отметки сохраняются только в этом браузере.</p>
+</div></section>
+
+<footer><div class="wrap">
+<p style="max-width:none"><span class="brand">SocioCyberneering Inc.</span> · Seed-Generator — сервер в CyberCord. Карта — не территория: проверяйте и дополняйте.</p>
+<ul>
+<li>Prusinkiewicz, Lindenmayer. The Algorithmic Beauty of Plants, 1990 — <a href="https://algorithmicbotany.org/papers/#abop">algorithmicbotany.org</a> (правила L-систем на этой странице — из книги).</li>
+<li>Douady, Couder. Phyllotaxis as a physical self-organized growth process. Phys. Rev. Lett. 68, 2098 (1992).</li>
+<li>Azpeitia et al. Cauliflower fractal forms arise from perturbations of floral gene networks. Science 373, 192 (2021).</li>
+<li>West, Brown, Enquist. A general model for the structure and allometry of plant vascular systems. Nature 400, 664 (1999).</li>
+<li>Redenbaugh et al. Somatic seeds: encapsulation of asexual plant embryos. Nat. Biotechnol. 4, 797 (1986).</li>
+</ul>
+</div></footer>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+const ease = x => { x = clamp(x, 0, 1); return x * x * (3 - 2 * x); };
+const grow = (day, born, dur) => ease((day - born) / dur);
+let seedR = 7; const rnd = () => { seedR = (seedR * 16807) % 2147483647; return (seedR - 1) / 2147483646; };
+
+/* ---------- stages ---------- */
+const ST = [
+ {d:0, k:'набухание', n:'Семя впитывает воду', t:'Вода входит через крошечное отверстие — микропиле. Семя разбухает, клетки зародыша просыпаются. Внутри: оболочка, запас еды (эндосперм) и закрученный спиралью зародыш.'},
+ {d:2.5, k:'прорастание', n:'Корешок выходит первым', t:'При 21–27 °C томат прорастает за 5–10 дней. Корешок идёт вниз, к раствору в лотке; стебель поднимает семядоли к свету. Пока растение живёт на запасах семени.'},
+ {d:10, k:'рассада', n:'Первые настоящие листья', t:'Семядоли начали фотосинтез: CO₂ из воздуха + вода + свет → сахар. Появляются настоящие листья — каждый следующий повёрнут примерно на 137,5°.'},
+ {d:28, k:'рост', n:'Куст строит себя из воздуха', t:'Почти вся сухая масса — из CO₂ и воды. Из раствора корни берут ионы: K⁺, NO₃⁻, H₂PO₄⁻, Ca²⁺, Mg²⁺, SO₄²⁻. Стебель ветвится — правило повторяется.'},
+ {d:55, k:'цветение', n:'Жёлтые цветки', t:'Цветок томата опыляет себя сам, но пыльцу надо встряхнуть: в природе — шмель, дома — постукивание или вибратор.'},
+ {d:68, k:'плоды', n:'Плоды набирают сахар и воду', t:'Сахар из листьев идёт по флоэме в плоды. Клетки делятся, потом наполняются водой: спелый томат больше чем на 90 % вода.'},
+ {d:95, k:'созревание', n:'Зелёный → красный', t:'Хлорофилл распадается, копится красный ликопин; созревание запускает газ-гормон этилен.'},
+ {d:108, k:'новые семена', n:'Круг замыкается', t:'Внутри каждого плода — десятки новых семян в желе. От посева до первых спелых плодов обычно 90–120 дней.'}
+];
+const stageAt = d => { let s = ST[0]; for (const x of ST) if (d >= x.d) s = x; return s; };
+$('chips').innerHTML = ST.map((s, i) => `<button data-d="${s.d + (i ? 1 : 0)}">${s.k}</button>`).join('');
+
+/* ---------- scene ---------- */
+const canvas = $('c3d');
+let R = null;
+try { R = new THREE.WebGLRenderer({canvas, antialias:true, alpha:true}); } catch (e) { $('sText').textContent = 'Браузер не поддерживает WebGL — 3D недоступно, разделы ниже работают.'; }
+const scene = new THREE.Scene();
+const cam = new THREE.PerspectiveCamera(42, 1, 0.005, 60);
+scene.add(new THREE.HemisphereLight(0xeaf4ff, 0x6b5a3a, 0.75));
+const sun = new THREE.DirectionalLight(0xfff2d6, 1.0); sun.position.set(3, 6, 4); scene.add(sun);
+const M = (c, o = {}) => new THREE.MeshStandardMaterial(Object.assign({color:c, roughness:.6}, o));
+const CYL = new THREE.CylinderGeometry(1, 1, 1, 10); CYL.translate(0, .5, 0);
+const SPH = new THREE.SphereGeometry(1, 20, 14);
+const UP = new THREE.Vector3(0, 1, 0);
+function seg(mat) { const m = new THREE.Mesh(CYL, mat); scene.add(m); return m; }
+function place(m, a, b, r) { const d = b.clone().sub(a), L = d.length(); m.position.copy(a); if (L > 1e-6) m.quaternion.setFromUnitVectors(UP, d.normalize()); m.scale.set(r, Math.max(L, 1e-4), r); m.visible = L > 1e-4 && r > 1e-4; }
+
+/* NFT gully with nutrient film, a rockwool cube in a net pot */
+const gully = new THREE.Mesh(new THREE.BoxGeometry(2.6, .14, .36), M(0xf4f4f0, {transparent:true, opacity:.55, roughness:.3})); gully.position.set(0, -.27, 0); scene.add(gully);
+const film = new THREE.Mesh(new THREE.BoxGeometry(2.56, .025, .32), M(0x7fb6ee, {transparent:true, opacity:.75, roughness:.1, metalness:.1})); film.position.set(0, -.315, 0); scene.add(film);
+const cube = new THREE.Mesh(new THREE.BoxGeometry(.16, .16, .16), M(0xd8c79a, {roughness:.95, transparent:true, opacity:.45, depthWrite:false})); cube.position.set(0, -.04, 0); scene.add(cube);
+const pot = new THREE.Mesh(new THREE.CylinderGeometry(.12, .1, .14, 16, 1, true), M(0x2c2c2c, {side:THREE.DoubleSide, wireframe:true})); pot.position.set(0, -.12, 0); scene.add(pot);
+const BASE = new THREE.Vector3(0, .04, 0);
+
+/* seed: half shell (cut-away), cream section, coiled embryo, radicle */
+const seedG = new THREE.Group(); seedG.position.copy(BASE).add(new THREE.Vector3(0, .012, 0)); scene.add(seedG);
+const shell = new THREE.Mesh(new THREE.SphereGeometry(.02, 28, 16, Math.PI, Math.PI), M(0xc8a165, {side:THREE.DoubleSide, transparent:true})); shell.scale.set(1, .45, .8); seedG.add(shell);
+const cap = new THREE.Mesh(new THREE.CircleGeometry(.0185, 32), M(0xf6edd2, {side:THREE.DoubleSide, transparent:true})); cap.scale.set(1, .42, 1); seedG.add(cap);
+const spiral = []; for (let j = 0; j <= 60; j++) { const t = j / 60, a = -0.6 + t * 7.2, r = .0145 - t * .009; spiral.push(new THREE.Vector3(r * Math.cos(a), r * Math.sin(a) * .42, .0012)); }
+const emb = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(spiral), 80, .0016, 8), M(0x86c34f, {transparent:true})); seedG.add(emb);
+const fadeSeed = [shell, cap, emb].map(m => m.material);
+
+/* ---------- plant model: every part has a birth day ---------- */
+const P = {stem:[], leaves:[], flowers:[], fruits:[], roots:[], cot:[]};
+const stemMat = M(0x4f9a3c), leafMat = M(0x3a8f3a, {side:THREE.DoubleSide}), cotMat = M(0x6db14a, {side:THREE.DoubleSide}), rootMat = M(0xefe6c9, {roughness:.9});
+const GA = 137.508 * Math.PI / 180;
+// main stem: 14 internodes; side shoots at nodes 4 and 7 (the same rule again)
+function shoot(n0, count, born0, dir0, phase, lenK, level) {
+  const nodes = [];
+  let dir = dir0.clone();
+  for (let i = 0; i < count; i++) {
+    const born = born0 + i * (level ? 4.2 : 3.8), L = (i === 0 && !level ? .08 : .11) * lenK;
+    dir = dir.clone().add(new THREE.Vector3(Math.sin(i * 1.7 + phase) * .08, 0, Math.cos(i * 1.3 + phase) * .08)).normalize();
+    const s = {born, L, dir:dir.clone(), mesh:seg(stemMat), level, parent:nodes.length ? nodes[nodes.length - 1] : n0};
+    nodes.push(s); P.stem.push(s);
+  }
+  return nodes;
+}
+const main = shoot(null, 14, 4, UP.clone(), 0, 1, 0);
+// leaves at every node from 2 on; alternate by golden angle
+function compoundLeaf(node, idx, born) {
+  const g = new THREE.Group(); scene.add(g);
+  const pet = new THREE.Mesh(CYL, stemMat); pet.scale.set(.006, .22, .006); g.add(pet);
+  const lf = (y, side, s) => { const m = new THREE.Mesh(SPH, leafMat); m.scale.set(.045 * s, .006, .022 * s); m.position.set(side * .035 * s, y, 0); m.rotation.z = side * .4; g.add(m); };
+  [[.07, 1], [.12, .9], [.17, .8]].forEach(([y, s]) => { lf(y, 1, s); lf(y, -1, s); });
+  const tip = new THREE.Mesh(SPH, leafMat); tip.scale.set(.03, .006, .05); tip.position.set(0, .23, 0); tip.rotation.x = 1.2; g.add(tip);
+  P.leaves.push({g, node, born, phi:idx * GA, tilt:1.0});
+}
+main.forEach((n, i) => { if (i >= 1) compoundLeaf(n, i, n.born + 2); });
+// cotyledons at the top of the hypocotyl
+[1, -1].forEach(s => { const m = new THREE.Mesh(SPH, cotMat); scene.add(m); P.cot.push({m, side:s}); });
+// side shoots
+[[4, .6], [7, 2.4]].forEach(([k, ph]) => {
+  const n = main[k], d = new THREE.Vector3(Math.cos(ph), 1.4, Math.sin(ph)).normalize();
+  const side = shoot(n, 5, n.born + 9, d, ph, .85, 1);
+  side.forEach((s, i) => { if (i >= 1) compoundLeaf(s, i + k, s.born + 2); });
+});
+// flower trusses at nodes 6, 9, 12 — each truss: 4 flowers → fruits
+[[6, 55], [9, 60], [12, 66]].forEach(([k, born], ti) => {
+  for (let f = 0; f < 4; f++) {
+    const fl = new THREE.Group(); scene.add(fl);
+    for (let p = 0; p < 5; p++) { const m = new THREE.Mesh(SPH, M(0xf3c623)); m.scale.set(.03, .005, .012); m.position.set(Math.cos(p * 1.2566) * .026, 0, Math.sin(p * 1.2566) * .026); m.rotation.y = -p * 1.2566; fl.add(m); }
+    const c = new THREE.Mesh(SPH, M(0xe08a1e)); c.scale.setScalar(.011); fl.add(c);
+    const fr = new THREE.Mesh(SPH, M(0x46a83a, {roughness:.35})); scene.add(fr);
+    const stalk = seg(stemMat);
+    const fb = born + f * 2.5;
+    P.flowers.push({g:fl, node:main[k], born:fb, k:f, ti});
+    P.fruits.push({m:fr, stalk, node:main[k], born:fb + 9, k:f, ti});
+  }
+});
+// roots: a branching system — the same rule again, downward
+function rootSys(a, dir, depth, born, len) {
+  const r = {a, dir, born, len, mesh:seg(rootMat), depth, kids:[]};
+  P.roots.push(r);
+  if (depth < 3) {
+    const n = depth === 0 ? 5 : 3;
+    for (let i = 0; i < n; i++) {
+      const t = (i + 1) / (n + 1), ang = i * GA + depth;
+      const d = new THREE.Vector3(Math.cos(ang) * .9, -.7 - rnd() * .3, Math.sin(ang) * .9).normalize();
+      r.kids.push({t, child:rootSys(null, d, depth + 1, born + 4 + i * 2 + depth * 6, len * .55)});
+    }
+  }
+  return r;
+}
+const root0 = rootSys(null, new THREE.Vector3(0, -1, 0), 0, 2.2, .5);
+
+/* positions for a given day (recomputed each frame) */
+const nodePos = new Map();
+function layout(day) {
+  // stems
+  for (const s of P.stem) {
+    const a = s.parent ? nodePos.get(s.parent) : BASE.clone();
+    const g = grow(day, s.born, 6);
+    const thick = (.0022 + .011 * grow(day, s.born, 40)) * (s.level ? .75 : 1);
+    const b = a.clone().addScaledVector(s.dir, s.L * g);
+    place(s.mesh, a, b, g > 0 ? thick : 0);
+    nodePos.set(s, b);
+  }
+  // cotyledons
+  const top = nodePos.get(main[0]);
+  P.cot.forEach(({m, side}) => { const g = grow(day, 6, 4), old = clamp((day - 40) / 15, 0, 1);
+    m.visible = g > 0 && old < 1; m.scale.set(.05 * g * (1 - old * .6), .005, .016 * g); m.position.copy(top).add(new THREE.Vector3(side * .045 * g, .004, 0)); m.rotation.z = side * .25;
+    m.material.color.setRGB(.43 + old * .45, .69 - old * .1, .29 - old * .1); });
+  // leaves
+  for (const l of P.leaves) { const g = grow(day, l.born, 7), p = nodePos.get(l.node); l.g.visible = g > .01;
+    if (!l.g.visible) continue; l.g.position.copy(p); l.g.rotation.set(0, l.phi, 0); l.g.rotateX(l.tilt + .2 * (1 - g)); l.g.scale.setScalar(Math.max(.01, g * (l.node.level ? 1.1 : 1.4))); }
+  // flowers and fruits
+  for (const f of P.flowers) { const g = grow(day, f.born, 4), gone = day > f.born + 12; const p = nodePos.get(f.node);
+    f.g.visible = g > .01 && !gone; const off = new THREE.Vector3(Math.cos(f.ti * 2.3 + f.k * 1.1) * (.09 + f.k * .03), -.05 - f.k * .045, Math.sin(f.ti * 2.3 + f.k * 1.1) * (.09 + f.k * .03));
+    f.g.position.copy(p).add(off); f.g.scale.setScalar(g); f.pos = f.g.position.clone(); }
+  for (const f of P.fruits) { const g = grow(day, f.born, 26), p = nodePos.get(f.node); const fl = P.flowers[P.fruits.indexOf(f)];
+    const at = (fl.pos || p).clone().add(new THREE.Vector3(0, -.03 * g, 0)); const r = .01 + .062 * g * (1 - f.k * .08);
+    f.m.visible = day > f.born; f.m.position.copy(at).add(new THREE.Vector3(0, -r * .6, 0)); f.m.scale.set(r, r * .88, r);
+    const rip = clamp((day - (f.born + 30 + f.k * 1.5)) / 8, 0, 1); f.m.material.color.setRGB(.27 + rip * .6, .66 - rip * .5, .23 - rip * .1);
+    place(f.stalk, p, f.m.position, day > f.born ? .003 : 0); f.pos = f.m.position.clone(); f.ripe = rip; }
+  // roots
+  (function lay(r, a) { const g = grow(day, r.born, 10); const b = a.clone().addScaledVector(r.dir, r.len * g);
+    place(r.mesh, a, b, g > 0 ? (.0012 + .0035 * grow(day, r.born, 40)) * (r.depth ? .7 : 1) : 0); r.tip = b; r.g = g;
+    for (const {t, child} of r.kids) lay(child, a.clone().lerp(b, t)); })(root0, BASE.clone());
+  // seed: swells, then shell fades after germination
+  const sw = 1 + .2 * ease(day / 2), fade = 1 - clamp((day - 6) / 4, 0, 1);
+  seedG.scale.setScalar(sw); fadeSeed.forEach(m => m.opacity = fade); seedG.visible = fade > 0;
+}
+
+/* ---------- flows: particles that follow paths ---------- */
+const DOT = (() => { const c = document.createElement('canvas'); c.width = c.height = 32; const x = c.getContext('2d'); x.fillStyle = '#fff'; x.beginPath(); x.arc(16, 16, 14, 0, 6.283); x.fill(); return new THREE.CanvasTexture(c); })();
+function pts(color, n, size) {
+  const g = new THREE.BufferGeometry(), p = new Float32Array(n * 3), c = new Float32Array(n * 3);
+  g.setAttribute('position', new THREE.BufferAttribute(p, 3)); g.setAttribute('color', new THREE.BufferAttribute(c, 3));
+  const o = new THREE.Points(g, new THREE.PointsMaterial({size, map:DOT, alphaTest:.4, vertexColors:true, sizeAttenuation:true, transparent:true, depthWrite:false})); scene.add(o);
+  const items = Array.from({length:n}, () => ({path:null, t:0, sp:0, col:new THREE.Color(color)}));
+  return {o, p, c, items, n, base:size, color:new THREE.Color(color)};
+}
+const F = {water:pts(0x2b78d0, 140, .016), min:pts(0x9b59d0, 90, .016), co2:pts(0x4a4a4a, 70, .018), o2:pts(0xe0412b, 50, .015), sugar:pts(0xf08a24, 90, .017)};
+const ION = [0x9b59d0, 0x2ec27e, 0xf08a24, 0xffffff, 0x3b8bff];
+function at(path, t) { const n = path.length - 1, x = clamp(t, 0, .9999) * n, i = Math.floor(x); return path[i].clone().lerp(path[i + 1], x - i); }
+function stemPathTo(node) { const out = []; let s = node; while (s) { out.push(nodePos.get(s)); s = s.parent; } out.push(BASE.clone()); return out.reverse(); }
+function liveLeaves(day) { return P.leaves.filter(l => grow(day, l.born, 7) > .5); }
+function spawn(kind, it, day) {
+  const r = () => (rnd() - .5);
+  const tips = []; (function walk(x) { if (x.g > .6) tips.push(x.tip); x.kids.forEach(k => walk(k.child)); })(root0);
+  const leaves = liveLeaves(day);
+  if (kind === 'water' || kind === 'min') {
+    const start = new THREE.Vector3(r() * 2.2, -.31, r() * .26);
+    if (day < 3) { it.path = [start, new THREE.Vector3(r() * .1, .02, .05), BASE.clone().add(new THREE.Vector3(.02, .012, 0))]; it.sp = .5; return; }
+    const tip = tips.length ? tips[Math.floor(rnd() * tips.length)] : BASE.clone();
+    const tail = [start, tip, BASE.clone()];
+    if (leaves.length) { const l = leaves[Math.floor(rnd() * leaves.length)]; const sp = stemPathTo(l.node); sp.shift(); const end = nodePos.get(l.node).clone().add(new THREE.Vector3(Math.sin(l.phi) * .15, .05, Math.cos(l.phi) * .15)); it.path = tail.concat(sp, [end]); }
+    else it.path = tail.concat([nodePos.get(main[0]) || BASE.clone()]);
+    it.sp = kind === 'water' ? .22 : .16;
+    if (kind === 'min') it.col.setHex(ION[Math.floor(rnd() * ION.length)]);
+    return;
+  }
+  if (!leaves.length) { it.path = null; return; }
+  const l = leaves[Math.floor(rnd() * leaves.length)], lp = nodePos.get(l.node).clone().add(new THREE.Vector3(Math.sin(l.phi) * .14, .05, Math.cos(l.phi) * .14));
+  if (kind === 'co2') { it.path = [lp.clone().add(new THREE.Vector3(r() * .8, .3 + rnd() * .3, r() * .8)), lp]; it.sp = .35; }
+  else if (kind === 'o2') { it.path = [lp, lp.clone().add(new THREE.Vector3(r() * .9, .4 + rnd() * .3, r() * .9))]; it.sp = .35; }
+  else { // sugar: leaf → down the stem → a growing fruit, or the roots
+    const fr = P.fruits.filter(f => f.m.visible && f.ripe < 1);
+    const down = stemPathTo(l.node).reverse(); down.unshift(lp);
+    if (fr.length && rnd() < .75) { const f = fr[Math.floor(rnd() * fr.length)]; const up = stemPathTo(f.node); const j = Math.min(up.length, down.length);
+      it.path = down.slice(0, Math.max(2, down.length - j + 1)).concat(up.slice(Math.max(1, down.length - j)), [f.pos]); }
+    else { it.path = down.concat(tips.length ? [tips[Math.floor(rnd() * tips.length)]] : []); }
+    it.sp = .18;
+  }
+}
+const on = {water:$('fWater'), min:$('fMin'), co2:$('fAir'), o2:$('fAir'), sugar:$('fSugar')};
+function flows(dt, day) {
+  for (const [k, f] of Object.entries(F)) {
+    const vis = on[k].checked && (k === 'water' || k === 'min' || day > 9); f.o.visible = vis; if (!vis) continue;
+    const active = Math.floor(f.n * clamp(k === 'water' || k === 'min' ? .25 + day / 40 : (day - 9) / 30, .1, 1));
+    for (let i = 0; i < f.n; i++) { const it = f.items[i];
+      if (i >= active) { f.p.set([0, -9, 0], i * 3); continue; }
+      if (!it.path || it.t >= 1) { spawn(k, it, day); it.t = rnd() * (it.path ? .2 : 0); if (!it.path) { f.p.set([0, -9, 0], i * 3); continue; } }
+      it.t += dt * it.sp / Math.max(1, it.path.length * .35);
+      const p = at(it.path, it.t); f.p.set([p.x, p.y, p.z], i * 3); f.c.set([it.col.r, it.col.g, it.col.b], i * 3); }
+    f.o.geometry.attributes.position.needsUpdate = true; f.o.geometry.attributes.color.needsUpdate = true;
+  }
+}
+
+/* ---------- labels (projected) ---------- */
+const LAB = [
+ {t:'1 · оболочка', d0:0, d1:4, p:() => seedG.position.clone().add(new THREE.Vector3(-.02, .012, 0))},
+ {t:'2 · эндосперм', d0:0, d1:4, p:() => seedG.position.clone().add(new THREE.Vector3(.012, .006, .004))},
+ {t:'3 · зародыш', d0:0, d1:4, p:() => seedG.position.clone().add(new THREE.Vector3(-.004, -.002, .004))},
+ {t:'вода → микропиле', d0:0, d1:3, p:() => seedG.position.clone().add(new THREE.Vector3(.03, -.01, .02))},
+ {t:'корешок', d0:3, d1:12, p:() => root0.tip || BASE},
+ {t:'семядоли', d0:7, d1:22, p:() => nodePos.get(main[0]) || BASE},
+ {t:'лоток с раствором: K⁺ NO₃⁻ Ca²⁺…', d0:12, d1:200, p:() => new THREE.Vector3(0, -.34, .18)},
+ {t:'цветки', d0:56, d1:70, p:() => P.flowers[0].pos || BASE},
+ {t:'плоды', d0:72, d1:200, p:() => P.fruits[4].pos || BASE}
+];
+const labBox = $('labels'); labBox.innerHTML = LAB.map((l, i) => `<div class="lab" id="lab${i}">${l.t}</div>`).join('');
+function labels(day) { const r = canvas.getBoundingClientRect();
+  LAB.forEach((l, i) => { const el = $('lab' + i), vis = day >= l.d0 && day < l.d1; el.style.opacity = vis ? 1 : 0; if (!vis) return;
+    const v = l.p().clone().project(cam); el.style.left = ((v.x + 1) / 2 * r.width) + 'px'; el.style.top = ((1 - v.y) / 2 * r.height) + 'px'; }); }
+
+/* ---------- camera and controls ---------- */
+let day = 0, playing = false, speed = 1, yaw = .7, pitch = .25, zoomK = 1, camT = new THREE.Vector3(), camD = .12;
+const pts2 = new Map();
+canvas.addEventListener('pointerdown', e => { canvas.setPointerCapture(e.pointerId); pts2.set(e.pointerId, [e.clientX, e.clientY]); });
+canvas.addEventListener('pointermove', e => { if (!pts2.has(e.pointerId)) return; const pr = pts2.get(e.pointerId); pts2.set(e.pointerId, [e.clientX, e.clientY]);
+  if (pts2.size === 2) { const o = [...pts2.entries()].find(([k]) => k !== e.pointerId)[1]; const d0 = Math.hypot(pr[0] - o[0], pr[1] - o[1]), d1 = Math.hypot(e.clientX - o[0], e.clientY - o[1]); zoomK = clamp(zoomK * d0 / Math.max(1, d1), .35, 3); return; }
+  yaw -= (e.clientX - pr[0]) * .006; pitch = clamp(pitch + (e.clientY - pr[1]) * .005, -.15, 1.2); });
+const pu = e => pts2.delete(e.pointerId); canvas.addEventListener('pointerup', pu); canvas.addEventListener('pointercancel', pu);
+canvas.addEventListener('wheel', e => { e.preventDefault(); zoomK = clamp(zoomK * Math.exp(e.deltaY * .0012), .35, 3); }, {passive:false});
+const dayIn = $('day');
+function setDay(d) { day = clamp(d, 0, 112); dayIn.value = day; }
+dayIn.addEventListener('input', () => { day = +dayIn.value; });
+$('play').onclick = () => { playing = !playing; if (playing && day >= 112) setDay(0); $('play').textContent = playing ? 'Пауза' : 'Рост'; };
+$('speed').onclick = () => { speed = speed === 1 ? 4 : speed === 4 ? .25 : 1; $('speed').textContent = '×' + (speed === .25 ? '¼' : speed); };
+$('chips').addEventListener('click', e => { const b = e.target.closest('button'); if (b) setDay(+b.dataset.d); });
+
+function frame(dt) {
+  if (playing) { const rate = day < 10 ? .6 : 1.6; setDay(day + dt * rate * speed); if (day >= 112) { playing = false; $('play').textContent = 'Рост'; } }
+  layout(day); seedG.rotation.y = yaw; for (const f of Object.values(F)) f.o.material.size = f.base * .85 * Math.pow(camD, .65); flows(reduce ? dt * .3 : dt, day);
+  // auto framing: from the seed close-up to the whole plant
+  let h = 0; for (const s of P.stem) { const p = nodePos.get(s); if (p) h = Math.max(h, p.y); }
+  const wantD = day < 3 ? .11 : day < 10 ? .11 + (day - 3) * .05 : .45 + h * 1.55, wantT = new THREE.Vector3(0, day < 3 ? .05 : Math.max(.03, h * .5 - .04), 0);
+  camD += (wantD * zoomK - camD) * Math.min(1, dt * 2.5); camT.lerp(wantT, Math.min(1, dt * 2.5));
+  if (!pts2.size && !reduce) yaw += dt * .08;
+  cam.position.set(camT.x + camD * Math.cos(pitch) * Math.sin(yaw), camT.y + camD * Math.sin(pitch), camT.z + camD * Math.cos(pitch) * Math.cos(yaw)); cam.lookAt(camT);
+  const s = stageAt(day); $('dayN').firstChild.textContent = 'День ' + Math.floor(day); $('stageN').textContent = s.k; $('sName').textContent = s.n; $('sText').textContent = s.t;
+  [...$('chips').children].forEach(b => b.classList.toggle('on', stageAt(+b.dataset.d) === s));
+  labels(day);
+}
+function resize() { if (!R) return; const r = canvas.getBoundingClientRect(); R.setPixelRatio(Math.min(2, devicePixelRatio)); R.setSize(r.width, r.height, false); cam.aspect = r.width / r.height; cam.updateProjectionMatrix(); }
+const ro3 = new ResizeObserver(resize); ro3.observe(canvas);
+let vis3 = true; new IntersectionObserver(es => vis3 = es[0].isIntersecting).observe(canvas);
+let t0 = performance.now();
+(function loop(now) { requestAnimationFrame(loop); const dt = Math.min(.05, (now - t0) / 1000); t0 = now; if (!R || !vis3) return; frame(dt); R.render(scene, cam); })(t0);
+
+/* ---------- L-system ---------- */
+const PRE = [
+ {n:'Куст (a)', ax:'F', r:{F:'F[+F]F[-F]F'}, a:25.7, k:5},
+ {n:'Куст (b)', ax:'F', r:{F:'F[+F]F[-F][F]'}, a:20, k:5},
+ {n:'Дерево (c)', ax:'F', r:{F:'FF-[-F+F+F]+[+F-F-F]'}, a:22.5, k:4},
+ {n:'Трава (d)', ax:'X', r:{X:'F[+X]F[-X]+X', F:'FF'}, a:20, k:7},
+ {n:'Метёлка (e)', ax:'X', r:{X:'F[+X][-X]FX', F:'FF'}, a:25.7, k:7},
+ {n:'Папоротник (f)', ax:'X', r:{X:'F-[[X]+X]+F[+FX]-X', F:'FF'}, a:22.5, k:5}
+];
+const sel = $('lsPreset'); sel.innerHTML = PRE.map((p, i) => `<option value="${i}">${p.n}</option>`).join(''); sel.value = 2;
+const lsC = $('ls'), lsX = lsC.getContext('2d');
+function lsDraw() {
+  const p = PRE[+sel.value], n = +$('lsN').value, A = +$('lsA').value * Math.PI / 180, wind = +$('lsW').value * Math.PI / 180;
+  $('lsNo').textContent = n; $('lsAo').textContent = String(+$('lsA').value).replace('.', ',') + '°'; $('lsWo').textContent = String(+$('lsW').value).replace('.', ',') + '°';
+  $('lsRule').innerHTML = 'Начало: <code>' + p.ax + '</code> · правила: ' + Object.entries(p.r).map(([a, b]) => `<code>${a} → ${b}</code>`).join(' ') + ' · «+» и «−» — поворот, «[ ]» — ветка.';
+  let s = p.ax; for (let i = 0; i < n && s.length < 400000; i++) s = s.replace(/[FX]/g, c => p.r[c] || c);
+  let r0 = 11; const rr = () => { r0 = (r0 * 16807) % 2147483647; return r0 / 2147483647 - .5; };
+  const segs = []; const st = []; let x = 0, y = 0, a = -Math.PI / 2, d = 0;
+  for (const ch of s) {
+    if (ch === 'F') { const nx = x + Math.cos(a), ny = y + Math.sin(a); segs.push([x, y, nx, ny, d]); x = nx; y = ny; a += wind * .06 * (1 + rr()); }
+    else if (ch === '+') a += A + wind * rr(); else if (ch === '-') a -= A + wind * rr();
+    else if (ch === '[') { st.push([x, y, a, d]); d++; } else if (ch === ']') [x, y, a, d] = st.pop();
+  }
+  const W = lsC.width = lsC.clientWidth * devicePixelRatio, H = lsC.height = lsC.clientHeight * devicePixelRatio;
+  let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9; for (const q of segs) { x0 = Math.min(x0, q[0], q[2]); x1 = Math.max(x1, q[0], q[2]); y0 = Math.min(y0, q[1], q[3]); y1 = Math.max(y1, q[1], q[3]); }
+  const sc = Math.min((W * .9) / Math.max(1e-6, x1 - x0), (H * .88) / Math.max(1e-6, y1 - y0)), ox = W / 2 - (x0 + x1) / 2 * sc, oy = H * .95 - y1 * sc;
+  lsX.clearRect(0, 0, W, H); lsX.lineCap = 'round';
+  const dark = matchMedia('(prefers-color-scheme: dark)').matches && document.documentElement.dataset.theme !== 'light' || document.documentElement.dataset.theme === 'dark';
+  lsX.fillStyle = dark ? '#1e3324' : '#d9ead0'; lsX.fillRect(0, H * .95, W, H * .05);
+  for (const [ax, ay, bx, by, dd] of segs) { lsX.strokeStyle = dd === 0 ? '#7a5532' : dd < 2 ? '#3f7f2f' : '#4aa63a'; lsX.lineWidth = Math.max(.8, (3.2 - dd * .6) * devicePixelRatio * Math.min(1.6, sc / 6 + .5));
+    lsX.beginPath(); lsX.moveTo(ox + ax * sc, oy + ay * sc); lsX.lineTo(ox + bx * sc, oy + by * sc); lsX.stroke(); }
+}
+sel.onchange = () => { const p = PRE[+sel.value]; $('lsN').max = p.ax === 'X' ? 7 : 5; $('lsN').value = p.k; $('lsA').value = p.a; lsDraw(); };
+['lsN', 'lsA', 'lsW'].forEach(id => $(id).addEventListener('input', lsDraw));
+new ResizeObserver(lsDraw).observe(lsC);
+
+/* ---------- phyllotaxis ---------- */
+const phC = $('ph'), phX = phC.getContext('2d');
+function phDraw() {
+  const A = +$('phA').value, N = +$('phN').value; $('phAo').textContent = A.toFixed(2).replace('.', ',') + '°'; $('phNo').textContent = N;
+  const W = phC.width = phC.clientWidth * devicePixelRatio, H = phC.height = phC.clientHeight * devicePixelRatio, cx = W / 2, cy = H / 2, c = Math.min(W, H) * .46 / Math.sqrt(N);
+  phX.clearRect(0, 0, W, H); phX.fillStyle = '#e9b820'; phX.beginPath(); phX.arc(cx, cy, Math.min(W, H) * .49, 0, 6.283); phX.fill();
+  phX.fillStyle = '#6b4a2a'; phX.beginPath(); phX.arc(cx, cy, c * Math.sqrt(N) + c * .7, 0, 6.283); phX.fill();
+  for (let k = 1; k <= N; k++) { const r = c * Math.sqrt(k), a = k * A * Math.PI / 180;
+    phX.fillStyle = k % 21 === 0 ? '#f6d32d' : '#c9a06a'; phX.beginPath(); phX.arc(cx + r * Math.cos(a), cy + r * Math.sin(a), c * .5, 0, 6.283); phX.fill(); }
+}
+['phA', 'phN'].forEach(id => $(id).addEventListener('input', phDraw));
+document.querySelectorAll('[data-a]').forEach(b => b.onclick = () => { $('phA').value = b.dataset.a; phDraw(); });
+new ResizeObserver(phDraw).observe(phC);
+
+/* ---------- machine schematic ---------- */
+const T = (x, y, s, sz = 17, c = 'currentColor', w = 600) => `<text x="${x}" y="${y}" text-anchor="middle" font-family="Inter" font-size="${sz}" font-weight="${w}" fill="${c}">${s}</text>`;
+const arr = x => `<path d="M${x} 190 h40 m-12 -10 l12 10 l-12 10" stroke="#8a8f86" stroke-width="4" fill="none" stroke-linecap="round" stroke-linejoin="round"/>`;
+let m = `<g style="color:var(--ink)"><rect x="20" y="300" width="960" height="16" rx="8" fill="#c9c2ae"/>`;
+m += `<ellipse cx="100" cy="230" rx="70" ry="24" fill="#dcebfb" stroke="#2b78d0" stroke-width="3"/><ellipse cx="100" cy="224" rx="56" ry="15" fill="#f9f06b" opacity=".7"/><path d="M78 222 q22 -18 46 0 q-24 12 -46 0z" fill="#3a8f3a"/>` + T(100, 290, '1 · кусочек', 16);
+m += arr(180);
+m += `<path d="M262 92 h44 v52 l40 92 a14 14 0 0 1 -13 20 h-98 a14 14 0 0 1 -13 -20 l40 -92z" fill="#dcebfb" stroke="#2b78d0" stroke-width="4"/><path d="M240 214 l18 -40 h52 l18 40 a8 8 0 0 1 -7 12 h-74 a8 8 0 0 1 -7 -12z" fill="#8ff0a4" opacity=".75"/>`;
+[[262, 208], [284, 198], [304, 212], [282, 216]].forEach(([x, y]) => m += `<circle cx="${x}" cy="${y}" r="7" fill="#26a269"/>`);
+m += T(284, 290, '2 · биореактор', 16);
+m += arr(370);
+m += `<rect x="452" y="60" width="56" height="62" rx="9" fill="#fffdf7" stroke="#566258" stroke-width="3"/><path d="M472 122 h16 l-8 22z" fill="#566258"/>`;
+[160, 186].forEach(y => m += `<circle cx="480" cy="${y}" r="8" fill="#eef6ff" stroke="#2b78d0" stroke-width="2"/><circle cx="480" cy="${y}" r="3" fill="#26a269"/>`);
+m += `<path d="M424 204 h112 v66 a14 14 0 0 1 -14 14 h-84 a14 14 0 0 1 -14 -14z" fill="#dcebfb" stroke="#2b78d0" stroke-width="4"/><rect x="429" y="222" width="102" height="56" rx="8" fill="#99c1f1" opacity=".6"/>`;
+[[450, 262], [478, 268], [504, 252], [470, 244]].forEach(([x, y]) => m += `<circle cx="${x}" cy="${y}" r="9" fill="#f6f5f4" stroke="#2b78d0" stroke-width="2"/><circle cx="${x}" cy="${y}" r="3.2" fill="#26a269"/>`);
+m += T(480, 50, 'альгинат', 15, '#566258', 400) + T(480, 296, '3 · капли в CaCl₂', 16);
+m += arr(560);
+[150, 196, 242].forEach(y => m += `<circle cx="650" cy="${y}" r="20" fill="#f6f5f4" stroke="#99c1f1" stroke-width="4"/><path d="M644 ${y + 6} q6 -16 13 -9 q-3 9 -13 9z" fill="#26a269"/>`);
+m += T(650, 290, '4 · семена-шарики', 16);
+m += arr(720);
+m += `<circle cx="860" cy="252" r="22" fill="#f6f5f4" stroke="#99c1f1" stroke-width="4"/><path d="M860 232 V140" stroke="#26a269" stroke-width="6"/><path d="M860 164 q-42 -28 -60 -4 q30 16 60 4z" fill="#3a8f3a"/><path d="M860 154 q42 -30 60 -6 q-30 16 -60 6z" fill="#3a8f3a"/><path d="M856 272 q-10 14 -18 20 M864 272 q6 14 18 18" stroke="#d8c79a" stroke-width="4" fill="none" stroke-linecap="round"/>`;
+m += T(860, 296, '5 · росток', 16) + `</g>`;
+$('mach').innerHTML = m;
+
+/* ---------- to-do ---------- */
+const TODO = [
+ 'Вырастить томат из семени в гидропонике (NFT или банка Кратки) и вести дневник: дата, фото, pH, EC, температура.',
+ 'Разрезать замоченную на ночь фасоль: найти оболочку, семядоли, корешок. Лупа или USB-микроскоп.',
+ 'Поставить датчики (pH, EC, температура раствора, влажность, свет) с записью каждые 10 минут.',
+ 'Написать свою L-систему (Rust или Python) и сравнить с фото куста: углы и число веток на уровне.',
+ 'Проверить «откуда масса»: взвесить сухие семена и высушенное растение, посчитать соли, ушедшие из раствора.',
+ 'Сделать альгинатный шарик с почкой: 2–3 % альгинат натрия, капать в раствор хлорида кальция.',
+ 'Нарисовать схему машины для семян и обсудить в канале #seed-machine.'
+];
+let saved = {}; try { saved = JSON.parse(localStorage.getItem('seedTodo') || '{}'); } catch (e) {}
+$('todo').innerHTML = TODO.map((t, i) => `<li><label><input type="checkbox" data-i="${i}" ${saved[i] ? 'checked' : ''}><span>${t}</span></label></li>`).join('');
+$('todo').addEventListener('change', e => { const c = e.target; if (c.dataset.i === undefined) return; saved[c.dataset.i] = c.checked; try { localStorage.setItem('seedTodo', JSON.stringify(saved)); } catch (er) {} });
+}
+</script>
+</body>
+</html>

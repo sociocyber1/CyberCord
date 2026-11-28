@@ -200,6 +200,7 @@ pub mod servers;
 pub mod store;
 pub mod net;
 pub mod voice;
+pub mod codec;
 pub mod rendezvous;
 pub mod transfer;
 pub mod words;

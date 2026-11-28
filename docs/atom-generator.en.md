@@ -175,6 +175,7 @@ wavelength already do this), the machine can use it directly.
 
 ## Reading
 
+- [3D flight: from a galaxy to micro-balls, and the machine's frequency dial (in Russian)](web/atom-generator.html)
 - [Richard Feynman, "There's Plenty of Room at the Bottom" (1959)](https://en.wikipedia.org/wiki/There%27s_Plenty_of_Room_at_the_Bottom)
 - [Big Bang nucleosynthesis](https://en.wikipedia.org/wiki/Big_Bang_nucleosynthesis)
 - [Stellar nucleosynthesis](https://en.wikipedia.org/wiki/Stellar_nucleosynthesis)

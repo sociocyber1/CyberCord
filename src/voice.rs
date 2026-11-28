@@ -7,7 +7,8 @@
 //! The user can pick the input and output device (Settings → Sound); every part
 //! of the app that opens audio asks [`input_device`] / [`output_device`].
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::time::Instant;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -15,7 +16,14 @@ use std::sync::{Arc, Mutex, RwLock};
 /// Devices running at other rates are resampled to/from this.
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const FRAME_SAMPLES: usize = 960;
-const MAX_PLAYBACK_SAMPLES: usize = SAMPLE_RATE as usize * 2; // cap jitter buffer at 2 s
+/// Frames a speaker's jitter buffer holds before it starts playing (60 ms):
+/// absorbs the uneven arrival of packets over the internet.
+const TARGET_FRAMES: usize = 3;
+/// Above this (200 ms) the buffer drops old frames to catch up: the delay
+/// never grows, however bursty the network is.
+const MAX_FRAMES: usize = 10;
+/// A short talk spurt that never fills the buffer still plays after this.
+const START_AFTER_MS: u128 = 70;
 
 /// True if this build has real audio (the `voice` feature).
 pub const AUDIO_ENABLED: bool = cfg!(feature = "voice");
@@ -311,26 +319,218 @@ impl Gate {
     }
 }
 
+// ---------------------------------------------------------------- jitter buffer + mixer
+
+/// One received 20 ms frame: 16 kHz from the ADPCM codec, or 48 kHz raw PCM
+/// from older versions.
+pub enum Frame {
+    Wide(Vec<i16>),
+    Full(Vec<i16>),
+}
+
+struct Speaker {
+    frames: BTreeMap<u32, Frame>,
+    next: u32,
+    playing: bool,
+    /// Decoded 48 kHz samples ready to mix.
+    cur: VecDeque<i16>,
+    up: Resampler,
+    last_wide: Vec<i16>,
+    lost_run: u32,
+    last_val: i16,
+    fade_in: u32,
+    waiting_since: Option<Instant>,
+    seen: Instant,
+}
+
+impl Speaker {
+    fn new() -> Self {
+        Self { frames: BTreeMap::new(), next: 0, playing: false, cur: VecDeque::new(), up: Resampler::new(16_000, SAMPLE_RATE), last_wide: Vec::new(), lost_run: 0, last_val: 0, fade_in: 0, waiting_since: None, seen: Instant::now() }
+    }
+
+    fn decode(&mut self, f: Frame) {
+        let mut tmp = Vec::with_capacity(FRAME_SAMPLES + 4);
+        match f {
+            Frame::Wide(w) => {
+                self.up.push(&w, &mut tmp);
+                self.last_wide = w;
+            }
+            Frame::Full(p) => {
+                self.last_wide.clear();
+                tmp = p;
+            }
+        }
+        self.cur.extend(tmp);
+    }
+
+    /// Make `n` samples ready (or stop, when the speaker is silent).
+    fn fill(&mut self, n: usize, stats: &mut MixStats) {
+        while self.cur.len() < n {
+            if !self.playing {
+                let waited = self.waiting_since.map(|t| t.elapsed().as_millis() >= START_AFTER_MS).unwrap_or(false);
+                if self.frames.len() >= TARGET_FRAMES || (!self.frames.is_empty() && waited) {
+                    self.playing = true;
+                    self.next = *self.frames.keys().next().unwrap();
+                    self.fade_in = 240; // 5 ms
+                    self.waiting_since = None;
+                } else {
+                    return;
+                }
+            }
+            if self.frames.len() > MAX_FRAMES {
+                while self.frames.len() > TARGET_FRAMES {
+                    self.frames.pop_first();
+                    stats.dropped += 1;
+                }
+                self.next = *self.frames.keys().next().unwrap();
+            }
+            match self.frames.remove(&self.next) {
+                Some(f) => {
+                    let start = self.cur.len();
+                    self.decode(f);
+                    if self.fade_in > 0 {
+                        let len = self.cur.len();
+                        for (k, s) in self.cur.range_mut(start..len).enumerate() {
+                            if (k as u32) >= self.fade_in {
+                                break;
+                            }
+                            *s = (*s as i32 * k as i32 / self.fade_in as i32) as i16;
+                        }
+                        self.fade_in = 0;
+                    }
+                    self.next = self.next.wrapping_add(1);
+                    self.lost_run = 0;
+                }
+                None if self.frames.is_empty() => {
+                    // nothing more: end smoothly (5 ms ramp) and buffer again
+                    let from = self.cur.back().copied().unwrap_or(self.last_val) as i32;
+                    for k in 0..240 {
+                        self.cur.push_back((from * (240 - k) / 240) as i16);
+                    }
+                    self.playing = false;
+                    self.up = Resampler::new(16_000, SAMPLE_RATE);
+                    return;
+                }
+                None => {
+                    // a lost (or very late) frame: replay the last one, quieter each time
+                    stats.lost += 1;
+                    self.lost_run += 1;
+                    let k = 0.6f32.powi(self.lost_run as i32);
+                    if !self.last_wide.is_empty() && self.lost_run <= 3 {
+                        let w: Vec<i16> = self.last_wide.iter().map(|s| (*s as f32 * k) as i16).collect();
+                        let keep = std::mem::take(&mut self.last_wide);
+                        self.decode(Frame::Wide(w));
+                        self.last_wide = keep;
+                    } else {
+                        let from = self.cur.back().copied().unwrap_or(0) as i32;
+                        for i in 0..FRAME_SAMPLES as i32 {
+                            self.cur.push_back((from * (FRAME_SAMPLES as i32 - i).max(0) / FRAME_SAMPLES as i32) as i16);
+                        }
+                    }
+                    self.next = self.next.wrapping_add(1);
+                }
+            }
+        }
+    }
+}
+
+/// Counters for the developer statistics.
+#[derive(Default, Clone, Copy, Debug)]
+pub struct MixStats {
+    pub late: u64,
+    pub lost: u64,
+    pub dropped: u64,
+}
+
+/// Every speaker has its own jitter buffer; the output mixes them. (Earlier
+/// versions appended everyone's frames to one queue: two people talking at
+/// once came out chopped in turns, and the delay could grow to 2 seconds.)
+#[derive(Default)]
+pub struct Mixer {
+    speakers: HashMap<String, Speaker>,
+    pub stats: MixStats,
+}
+
+impl Mixer {
+    /// A frame from `who` (the sender's id) with its sequence number.
+    pub fn push(&mut self, who: &str, seq: u32, f: Frame) {
+        let sp = self.speakers.entry(who.to_string()).or_insert_with(Speaker::new);
+        sp.seen = Instant::now();
+        if sp.playing {
+            let behind = sp.next.wrapping_sub(seq);
+            if behind > 0 && behind < 1000 {
+                self.stats.late += 1; // already played past it
+                return;
+            }
+            if seq.wrapping_sub(sp.next) > 1000 {
+                // the sender restarted: start over
+                *sp = Speaker::new();
+            }
+        }
+        if !sp.playing && sp.waiting_since.is_none() {
+            sp.waiting_since = Some(Instant::now());
+        }
+        sp.frames.insert(seq, f);
+        while sp.frames.len() > 50 {
+            sp.frames.pop_first();
+        }
+    }
+
+    /// Mix the next `out.len()` samples (48 kHz).
+    pub fn pull(&mut self, out: &mut [i16]) {
+        let n = out.len();
+        let mut acc = vec![0i32; n];
+        let mut stats = self.stats;
+        for sp in self.speakers.values_mut() {
+            sp.fill(n, &mut stats);
+            for a in acc.iter_mut() {
+                match sp.cur.pop_front() {
+                    Some(s) => {
+                        *a += s as i32;
+                        sp.last_val = s;
+                    }
+                    None => break,
+                }
+            }
+        }
+        self.stats = stats;
+        for (o, a) in out.iter_mut().zip(acc) {
+            // soft knee instead of hard clipping when several people are loud
+            let m = a.abs();
+            let v = if m > 24_000 { a.signum() * (24_000 + (m - 24_000) / 3) } else { a };
+            *o = v.clamp(-32767, 32767) as i16;
+        }
+        self.speakers.retain(|_, s| s.seen.elapsed().as_secs() < 10 || !s.cur.is_empty() || !s.frames.is_empty());
+    }
+
+    /// Audio waiting to be played, in ms (the largest of all speakers).
+    pub fn buffered_ms(&self) -> u32 {
+        self.speakers.values().map(|s| (s.frames.len() * 20 + s.cur.len() / 48) as u32).max().unwrap_or(0)
+    }
+}
+
 // ---------------------------------------------------------------- live voice
 
-/// Audio endpoint handle. The engine pushes received PCM into `playback`; with
+/// Audio endpoint handle. The engine pushes received frames into `mixer`; with
 /// the `voice` feature a microphone stream pushes captured frames to the engine.
 pub struct VoiceIo {
-    pub playback: Arc<Mutex<VecDeque<i16>>>,
+    pub mixer: Arc<Mutex<Mixer>>,
     #[cfg(feature = "voice")]
     _streams: Vec<cpal::Stream>,
 }
 
 impl VoiceIo {
-    /// Enqueue received 48 kHz samples for playback (bounded, drops oldest on overflow).
-    pub fn push_playback(&self, pcm: &[i16]) {
-        if let Ok(mut buf) = self.playback.lock() {
-            buf.extend(pcm.iter().copied());
-            let overflow = buf.len().saturating_sub(MAX_PLAYBACK_SAMPLES);
-            for _ in 0..overflow {
-                buf.pop_front();
-            }
+    /// A received frame from `who` (sender id).
+    pub fn push_frame(&self, who: &str, seq: u32, f: Frame) {
+        if let Ok(mut m) = self.mixer.lock() {
+            m.push(who, seq, f);
         }
+    }
+    pub fn buffered_ms(&self) -> u32 {
+        self.mixer.lock().map(|m| m.buffered_ms()).unwrap_or(0)
+    }
+    pub fn stats(&self) -> MixStats {
+        self.mixer.lock().map(|m| m.stats).unwrap_or_default()
     }
 }
 
@@ -338,7 +538,7 @@ impl VoiceIo {
 /// buffer, nothing is opened, the microphone stays free for the real user.
 pub fn start_silent() -> VoiceIo {
     VoiceIo {
-        playback: Arc::new(Mutex::new(VecDeque::new())),
+        mixer: Arc::new(Mutex::new(Mixer::default())),
         #[cfg(feature = "voice")]
         _streams: Vec::new(),
     }
@@ -347,13 +547,13 @@ pub fn start_silent() -> VoiceIo {
 /// Start audio on the chosen devices. `mic_active` gates capture (mic toggle);
 /// `capture_tx` receives 20 ms 48 kHz frames to transmit over the network.
 pub fn start(mic_active: Arc<AtomicBool>, capture_tx: tokio::sync::mpsc::UnboundedSender<Vec<i16>>) -> VoiceIo {
-    let playback = Arc::new(Mutex::new(VecDeque::new()));
+    let mixer = Arc::new(Mutex::new(Mixer::default()));
 
     #[cfg(not(feature = "voice"))]
     {
         // Silent build: no audio devices are opened.
         let _ = (&mic_active, &capture_tx);
-        VoiceIo { playback }
+        VoiceIo { mixer }
     }
 
     #[cfg(feature = "voice")]
@@ -426,34 +626,51 @@ pub fn start(mic_active: Arc<AtomicBool>, capture_tx: tokio::sync::mpsc::Unbound
             }
         }
 
-        // --- speakers (output): 48 kHz queue → device rate ---
+        // --- speakers (output): mixed 48 kHz → device rate (linear interpolation) ---
         if let Some(dev) = output_device() {
             if let Ok(cfg) = dev.default_output_config() {
                 let ch = cfg.channels() as usize;
                 let step = SAMPLE_RATE as f64 / cfg.sample_rate().0 as f64;
-                let buf = playback.clone();
+                let mx = mixer.clone();
+                let mut q: VecDeque<i16> = VecDeque::with_capacity(4096);
+                let mut chunk = vec![0i16; 480];
                 let mut pos = 0.0f64;
-                let mut next = move |b: &mut VecDeque<i16>| -> f32 {
-                    // Read position advances by `step` 48 kHz samples per output sample.
-                    let s = (b.front().copied().unwrap_or(0) as f32 / 32767.0 * out_gain()).clamp(-1.0, 1.0);
-                    pos += step;
-                    while pos >= 1.0 {
-                        b.pop_front();
-                        pos -= 1.0;
+                let mut render = move |frames: usize, put: &mut dyn FnMut(usize, f32)| {
+                    // how many 48 kHz samples this callback needs, pulled under one short lock
+                    let need = (frames as f64 * step + pos).ceil() as usize + 2;
+                    if q.len() < need {
+                        if let Ok(mut m) = mx.lock() {
+                            while q.len() < need {
+                                m.pull(&mut chunk);
+                                q.extend(chunk.iter().copied());
+                            }
+                        } else {
+                            q.extend(std::iter::repeat(0).take(need - q.len()));
+                        }
                     }
-                    s
+                    let g = out_gain();
+                    for i in 0..frames {
+                        let a = q.front().copied().unwrap_or(0) as f32;
+                        let b = q.get(1).copied().unwrap_or(0) as f32;
+                        let s = ((a + (b - a) * pos as f32) / 32767.0 * g).clamp(-1.0, 1.0);
+                        put(i, s);
+                        pos += step;
+                        while pos >= 1.0 {
+                            q.pop_front();
+                            pos -= 1.0;
+                        }
+                    }
                 };
                 let stream = match cfg.sample_format() {
                     cpal::SampleFormat::F32 => dev.build_output_stream(
                         &cfg.into(),
                         move |out: &mut [f32], _: &_| {
-                            let mut b = buf.lock().unwrap();
-                            for frame in out.chunks_mut(ch) {
-                                let s = next(&mut b);
-                                for c in frame.iter_mut() {
+                            let frames = out.len() / ch.max(1);
+                            render(frames, &mut |i, s| {
+                                for c in &mut out[i * ch..(i + 1) * ch] {
                                     *c = s;
                                 }
-                            }
+                            });
                         },
                         on_err,
                         None,
@@ -461,13 +678,12 @@ pub fn start(mic_active: Arc<AtomicBool>, capture_tx: tokio::sync::mpsc::Unbound
                     cpal::SampleFormat::I16 => dev.build_output_stream(
                         &cfg.into(),
                         move |out: &mut [i16], _: &_| {
-                            let mut b = buf.lock().unwrap();
-                            for frame in out.chunks_mut(ch) {
-                                let s = (next(&mut b) * 32767.0) as i16;
-                                for c in frame.iter_mut() {
-                                    *c = s;
+                            let frames = out.len() / ch.max(1);
+                            render(frames, &mut |i, s| {
+                                for c in &mut out[i * ch..(i + 1) * ch] {
+                                    *c = (s * 32767.0) as i16;
                                 }
-                            }
+                            });
                         },
                         on_err,
                         None,
@@ -481,7 +697,7 @@ pub fn start(mic_active: Arc<AtomicBool>, capture_tx: tokio::sync::mpsc::Unbound
             }
         }
 
-        VoiceIo { playback, _streams: streams }
+        VoiceIo { mixer, _streams: streams }
     }
 }
 
@@ -502,6 +718,126 @@ mod tests {
         // zero crossings ≈ 2 × 440
         let zc = out.windows(2).filter(|w| (w[0] < 0) != (w[1] < 0)).count();
         assert!((zc as i64 - 880).abs() < 6, "{zc}");
+    }
+
+    fn wide(v: i16) -> Frame {
+        Frame::Wide(vec![v; 320])
+    }
+
+    #[test]
+    fn two_speakers_are_mixed_not_queued() {
+        let mut m = Mixer::default();
+        for s in 0..5u32 {
+            m.push("a", s, wide(1000));
+            m.push("b", 100 + s, wide(2000));
+        }
+        let mut out = vec![0i16; 960 * 4];
+        m.pull(&mut out);
+        // after the fade-in both play at the same time: 1000 + 2000
+        assert!(out[960 * 2..960 * 3].iter().all(|v| (*v - 3000).abs() < 10), "{:?}", &out[1920..1930]);
+    }
+
+    #[test]
+    fn out_of_order_frames_are_reordered_and_losses_concealed() {
+        let mut m = Mixer::default();
+        for s in [0u32, 2, 1, 3, 5, 6, 7] {
+            m.push("a", s, wide(s as i16 * 100 + 100));
+        }
+        let mut out = vec![0i16; 960 * 7];
+        m.pull(&mut out);
+        let mid = |k: usize| out[k * 960 + 480];
+        assert_eq!((mid(1), mid(2), mid(3)), (200, 300, 400));
+        // frame 4 lost: the previous one, quieter, instead of a hole
+        assert!(mid(4) > 150 && mid(4) < 400, "{}", mid(4));
+        assert_eq!(m.stats.lost, 1);
+    }
+
+    #[test]
+    fn delay_stays_bounded_after_a_burst() {
+        let mut m = Mixer::default();
+        for s in 0..40u32 {
+            m.push("a", s, wide(500));
+        }
+        let mut out = vec![0i16; 960];
+        m.pull(&mut out);
+        assert!(m.buffered_ms() <= (TARGET_FRAMES as u32 + 1) * 20, "{}", m.buffered_ms());
+    }
+
+    #[test]
+    fn end_of_speech_fades_instead_of_clicking() {
+        let mut m = Mixer::default();
+        for s in 0..3u32 {
+            m.push("a", s, wide(8000));
+        }
+        let mut out = vec![0i16; 960 * 5];
+        m.pull(&mut out);
+        let steps: i32 = out.windows(2).map(|w| (w[1] as i32 - w[0] as i32).abs()).max().unwrap();
+        assert!(steps < 400, "largest jump {steps}");
+    }
+
+    /// 20 s of a tone over a bad network: 0–120 ms jitter, 3 % loss, bursts.
+    /// The listener must hear it continuously with a bounded delay.
+    #[test]
+    fn bad_network_stays_smooth() {
+        let mut rng: u64 = 12345;
+        let mut rnd = move || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            (rng % 10_000) as f64 / 10_000.0
+        };
+        let tone: Vec<i16> = (0..48_000 * 20).map(|i| ((i as f32 / 48_000.0 * 440.0 * std::f32::consts::TAU).sin() * 8000.0) as i16).collect();
+        // (arrival ms, seq, frame text)
+        let mut arrivals: Vec<(f64, u32, String)> = Vec::new();
+        for (seq, chunk) in tone.chunks(960).enumerate() {
+            let sent = seq as f64 * 20.0;
+            if rnd() < 0.03 {
+                continue; // lost
+            }
+            let mut delay = 30.0 + rnd() * 120.0;
+            if seq % 250 < 5 {
+                delay += 300.0; // a burst: the network stalls, then delivers everything
+            }
+            arrivals.push((sent + delay, seq as u32, crate::codec::encode_frame(chunk)));
+        }
+        arrivals.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        let mut m = Mixer::default();
+        let mut next = 0;
+        let mut out = vec![0i16; 480];
+        let mut heard = Vec::new();
+        let mut max_delay = 0u32;
+        let mut t = 0.0;
+        while t < 20_500.0 {
+            while next < arrivals.len() && arrivals[next].0 <= t {
+                let (_, seq, ref txt) = arrivals[next];
+                m.push("a", seq, Frame::Wide(crate::codec::decode_frame(txt).unwrap()));
+                next += 1;
+            }
+            m.pull(&mut out);
+            heard.extend_from_slice(&out);
+            if t > 1000.0 {
+                max_delay = max_delay.max(m.buffered_ms());
+            }
+            t += 10.0;
+        }
+        // silent stretches (> 10 ms of near-zero) while the tone is on
+        let body = &heard[48_000..48_000 * 19];
+        let mut gaps = 0;
+        let mut run = 0;
+        for v in body {
+            if v.abs() < 200 {
+                run += 1;
+                if run == 480 {
+                    gaps += 1;
+                }
+            } else {
+                run = 0;
+            }
+        }
+        eprintln!("bad network: max delay {max_delay} ms, {gaps} gaps, {:?}", m.stats);
+        assert!(max_delay <= 260, "delay grew to {max_delay} ms");
+        // only the stalls (one per 5 s) may interrupt the sound
+        assert!(gaps <= 6, "{gaps} audible gaps; stats {:?}", m.stats);
     }
 
     #[test]

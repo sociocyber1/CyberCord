@@ -30,7 +30,7 @@ def ip_of(i):
 
 
 class Node:
-    def __init__(self, i, name, root, binary, boot):
+    def __init__(self, i, name, root, binary, boot, env_extra=None):
         self.i, self.name = i, name
         self.dir = os.path.join(root, f"n{i:03}")
         os.makedirs(self.dir, exist_ok=True)
@@ -38,6 +38,7 @@ class Node:
         self.fifo = os.path.join(self.dir, "in.fifo")
         os.mkfifo(self.fifo)
         env = dict(os.environ, CYBERCORD_DATA_DIR=self.dir, CYBERCORD_ALLOW_LOOPBACK="1", CYBERCORD_NO_GLOBAL="1", CYBERCORD_LISTEN_IP=ip_of(i), RUST_LOG="error", CYBERCORD_DEBUG_CONNS="1")
+        env.update(env_extra or {})
         args = [binary, "--headless", "--no-mdns", "--name", name]
         if boot:
             args += ["--bootstrap", boot]

@@ -148,6 +148,7 @@ light; assembler — the plant; output — food and seeds.
 
 ## Reading
 
+- [3D: a tomato's journey, L-systems, sunflower, seed machine (in Russian)](web/seed-generator.html)
 - [Prusinkiewicz, Lindenmayer — The Algorithmic Beauty of Plants (free)](https://algorithmicbotany.org/papers/#abop)
 - [Douady, Couder 1992 — phyllotaxis as self-organisation](https://doi.org/10.1103/PhysRevLett.68.2098)
 - [Azpeitia et al. 2021, Science — cauliflower fractals](https://doi.org/10.1126/science.abg5999)

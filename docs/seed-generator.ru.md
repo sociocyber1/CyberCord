@@ -149,6 +149,7 @@
 
 ## Почитать
 
+- [3D: путь томата, L-системы, подсолнух, машина для семян](web/seed-generator.html)
 - [Прусинкевич, Линденмайер — The Algorithmic Beauty of Plants (бесплатно)](https://algorithmicbotany.org/papers/#abop)
 - [Douady, Couder 1992 — филлотаксис как самоорганизация](https://doi.org/10.1103/PhysRevLett.68.2098)
 - [Azpeitia и др. 2021, Science — фракталы цветной капусты](https://doi.org/10.1126/science.abg5999)

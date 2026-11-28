@@ -41,7 +41,7 @@ async fn voice_frame_crosses_the_network() {
 
     // A 20 ms mono frame (a ramp, so we can check the bytes survived intact).
     let pcm: Vec<i16> = (0..960).map(|i| (i as i16).wrapping_mul(17)).collect();
-    let frame = VoiceFrame { room: room.clone(), name: "alice".into(), seq: 7, pcm: pcm.clone(), bot: false };
+    let frame = VoiceFrame { room: room.clone(), name: "alice".into(), seq: 7, pcm: pcm.clone(), a16: String::new(), bot: false };
 
     let got = tokio::time::timeout(Duration::from_secs(30), async {
         let mut tick = tokio::time::interval(Duration::from_millis(200));
@@ -77,4 +77,8 @@ async fn voice_frame_crosses_the_network() {
     assert_eq!(got.seq, 7);
     assert_eq!(got.name, "alice");
     assert_eq!(got.pcm, pcm, "PCM samples must survive the round trip intact");
+    // the compressed form (what 0.26 sends) is ~20x smaller on the wire
+    let small = VoiceFrame::compressed(room, "alice".into(), 8, &pcm, false);
+    let (raw_len, small_len) = (Wire::Voice(frame).encode().len(), Wire::Voice(small).encode().len());
+    assert!(small_len * 10 < raw_len, "{small_len} vs {raw_len}");
 }

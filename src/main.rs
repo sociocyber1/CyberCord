@@ -360,6 +360,14 @@ fn run_headless(cfg: NetConfig, channel: &str, bot_room: Option<String>) -> anyh
                     }
                     *old = list;
                 }
+                UiEvent::DmRequest { peer_id, name } => println!("· new contact: {name} ({}) wrote first", &peer_id[..peer_id.len().min(12)]),
+                UiEvent::Delivered(ids) => println!("· delivered {}", ids.iter().map(|i| &i[..i.len().min(8)]).collect::<Vec<_>>().join(" ")),
+                UiEvent::Outbox(ids) => {
+                    if !ids.is_empty() {
+                        println!("· waiting for confirmation: {}", ids.len());
+                    }
+                }
+                UiEvent::Unfriend(p) => println!("· blocked {}", &p[..p.len().min(12)]),
                 UiEvent::Search { query, users } => {
                     println!("· search \"{query}\": {} found", users.len());
                     for u in users.iter().take(20) {
@@ -470,7 +478,7 @@ fn run_headless(cfg: NetConfig, channel: &str, bot_room: Option<String>) -> anyh
                     let code = parts.next().unwrap_or("");
                     match parse_connect_code(code) {
                         Some((peer_id, addrs)) if !fname.is_empty() => {
-                            let _ = handle.cmd_tx.send(Cmd::AddFriend(Friend { peer_id, name: fname, addrs }));
+                            let _ = handle.cmd_tx.send(Cmd::AddFriend(Friend { peer_id, name: fname, addrs, ..Default::default() }));
                         }
                         _ => println!("usage: /addfriend <name> <ID or connect code>"),
                     }

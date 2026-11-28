@@ -212,9 +212,14 @@ pub fn brand(ui: &mut egui::Ui, text: &str, size: f32, color: Color32) -> egui::
     ui.label(job)
 }
 
-/// A link to a file shipped with the docs (e.g. a PDF): opened in the app.
+/// A link to a file shipped with the docs (a PDF, or a 3D page): opened by the app.
 fn internal(url: &str) -> bool {
-    !url.contains("://") && url.ends_with(".pdf")
+    !url.contains("://") && (url.ends_with(".pdf") || url.ends_with(".html"))
+}
+
+/// "PDF · " or "3D · " in front of an internal link.
+fn kind(url: &str) -> &'static str {
+    if url.ends_with(".html") { "3D" } else { "PDF" }
 }
 
 /// Draw a document. `tex` turns an embedded PNG into a texture. Returns the
@@ -248,7 +253,7 @@ pub fn show(ui: &mut egui::Ui, md: &str, tex: &mut dyn FnMut(&egui::Context, &'s
                     ui.add_space(6.0);
                     ui.label(RichText::new("•").color(c.accent).size(15.0));
                     if let Some((text, url)) = whole_link(&t).filter(|(_, u)| internal(u)) {
-                        if ui.link(RichText::new(format!("PDF · {text}")).size(15.0).color(c.accent)).clicked() {
+                        if ui.link(RichText::new(format!("{} · {text}", kind(url))).size(15.0).color(c.accent)).clicked() {
                             clicked = Some(url.to_string());
                         }
                     } else if let Some((text, url)) = whole_link(&t) {
@@ -260,7 +265,7 @@ pub fn show(ui: &mut egui::Ui, md: &str, tex: &mut dyn FnMut(&egui::Context, &'s
                 ui.add_space(3.0);
             }
             Block::Link(text, url) if internal(url) => {
-                if ui.link(RichText::new(format!("PDF · {text}")).size(15.0).color(c.accent)).clicked() {
+                if ui.link(RichText::new(format!("{} · {text}", kind(url))).size(15.0).color(c.accent)).clicked() {
                     clicked = Some(url.to_string());
                 }
                 ui.add_space(6.0);

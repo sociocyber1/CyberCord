@@ -408,10 +408,44 @@ pub struct VoiceFrame {
     pub room: ChannelId,
     pub name: String,
     pub seq: u32,
+    /// Raw 48 kHz PCM (versions before 0.26; still understood).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pcm: Vec<i16>,
+    /// The frame as 16 kHz IMA ADPCM, base64 ([`crate::codec`]): ~20× smaller.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub a16: String,
     /// Sent by a developer test bot (echo bots never repeat bots).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub bot: bool,
+}
+
+impl VoiceFrame {
+    /// A frame to send: 20 ms of 48 kHz audio, compressed.
+    pub fn compressed(room: ChannelId, name: String, seq: u32, pcm48: &[i16], bot: bool) -> Self {
+        Self { room, name, seq, pcm: Vec::new(), a16: crate::codec::encode_frame(pcm48), bot }
+    }
+    /// The audio for the jitter buffer.
+    pub fn frame(&self) -> Option<crate::voice::Frame> {
+        if !self.a16.is_empty() {
+            crate::codec::decode_frame(&self.a16).map(crate::voice::Frame::Wide)
+        } else if !self.pcm.is_empty() {
+            Some(crate::voice::Frame::Full(self.pcm.clone()))
+        } else {
+            None
+        }
+    }
+    /// 48 kHz samples (for the echo test bot).
+    pub fn pcm48(&self) -> Vec<i16> {
+        match self.frame() {
+            Some(crate::voice::Frame::Wide(w)) => {
+                let mut out = Vec::with_capacity(crate::voice::FRAME_SAMPLES);
+                crate::voice::Resampler::new(16_000, crate::voice::SAMPLE_RATE).push(&w, &mut out);
+                out
+            }
+            Some(crate::voice::Frame::Full(p)) => p,
+            None => Vec::new(),
+        }
+    }
 }
 
 /// Everything that travels over gossip, on a channel, voice or control topic.
@@ -464,6 +498,12 @@ pub enum Wire {
     MailDrop { items: Vec<crate::e2e::Sealed> },
     /// "Received, you may delete them" (the keeper's mail topic).
     MailAck { ids: Vec<String> },
+    /// "Received these direct messages" (DM topic, or the post topic when the
+    /// sender is not in our DM room). `from` is the one who received them.
+    DmAck { from: String, to: String, ids: Vec<String> },
+    /// "Please send me your encryption keys" (post topic): needed to seal the
+    /// first message to someone found by handle.
+    KeysReq { to: String },
     /// "I just joined: please send your profiles" (control topic). Each node
     /// answers at most once a minute, however many people join.
     ProfileReq,
@@ -529,11 +569,17 @@ pub fn dm_topic(a: &str, b: &str) -> String {
 
 /// A saved friend: their peer id, the name you gave them, and the addresses to
 /// dial them at (from their connect code).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Friend {
     pub peer_id: String,
     pub name: String,
     pub addrs: Vec<String>,
+    /// Wrote to me first (by my handle) and I have not accepted them yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub request: bool,
+    /// Blocked: their messages are dropped and they are hidden.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub blocked: bool,
 }
 
 /// Parse a connect code: one or more multiaddrs (space/comma/newline separated),

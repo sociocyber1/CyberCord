@@ -30,6 +30,15 @@ use crate::types::{dm_topic, name_key, name_prefixes, now_ms, Attachment, Channe
 use crate::{build_swarm, servers, store, voice, CyberBehaviour, CyberBehaviourEvent, KAD_PROTOCOL, RELAY_HOP_PROTOCOL};
 
 const CONTROL_TOPIC: &str = "cc/control";
+/// Every node subscribes to the post topic: sealed direct messages travel over
+/// it, hop by hop through other users, when sender and recipient share no DM
+/// room (a stranger who knows only the handle, or no direct connection).
+/// Only the recipient can open them.
+const POST_TOPIC: &str = "cc/post";
+/// Unconfirmed direct messages are sent again (with growing pauses) for this long.
+const OUTBOX_DAYS: u64 = 7;
+/// Messages accepted from one not-yet-accepted stranger per hour.
+const STRANGER_PER_HOUR: u32 = 30;
 const HISTORY_ON_OPEN: usize = 200;
 const SYNC_REPLY_CAP: usize = 50;
 /// Default port (concept: "one UDP port per peer, default 47100, random fallback").
@@ -72,6 +81,10 @@ pub enum Cmd {
     /// Save a friend (connect code or bare ID), find and dial them, open the DM room.
     AddFriend(Friend),
     SendDm { peer_id: String, body: String },
+    /// Accept someone who wrote first: they become an ordinary contact.
+    AcceptContact(String),
+    /// Block someone: drop their messages, forget the conversation room.
+    BlockContact(String),
     /// Edit (`body = Some`) or delete (`None`) one of my own messages.
     /// `rev` is the new version index (2 for the first edit).
     EditMessage { channel: ChannelId, target: String, body: Option<String>, rev: u32 },
@@ -155,6 +168,14 @@ pub enum UiEvent {
     FirstSeen(HashMap<String, u64>),
     /// Offline mail I keep for others: letters, for how many people.
     Mail { kept: usize, users: usize },
+    /// Someone I have not added wrote to me (by my handle): a new contact request.
+    DmRequest { peer_id: String, name: String },
+    /// My direct messages the recipient confirmed.
+    Delivered(Vec<String>),
+    /// My direct messages still waiting for confirmation (the whole set).
+    Outbox(Vec<String>),
+    /// A contact was blocked and removed.
+    Unfriend(String),
     /// A call signal from a friend.
     Call { peer: String, name: String, id: u64, kind: crate::types::CallKind },
     /// Someone's public voice room (from their heartbeat); None = not in voice.
@@ -465,6 +486,36 @@ fn open_sealed(me: &crate::e2e::Secrets, local_id: &str, s: &crate::e2e::Sealed)
     Some(ev)
 }
 
+/// A direct message of mine the recipient has not confirmed yet.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct OutItem {
+    ev: ChatEvent,
+    created_ms: u64,
+    tries: u32,
+    next_ms: u64,
+}
+
+fn load_outbox() -> HashMap<String, OutItem> {
+    let list: Vec<OutItem> = std::fs::read_to_string(store::data_dir().join("outbox.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    list.into_iter().map(|o| (o.ev.id.clone(), o)).collect()
+}
+
+fn save_outbox(o: &HashMap<String, OutItem>) {
+    let list: Vec<&OutItem> = o.values().collect();
+    if let Ok(t) = serde_json::to_string(&list) {
+        let p = store::data_dir().join("outbox.json");
+        let tmp = p.with_extension("json.tmp");
+        if std::fs::write(&tmp, t).is_ok() {
+            let _ = std::fs::rename(&tmp, &p);
+        }
+    }
+}
+
+/// Pause before the next try: 30 s, 1, 2, 4 … minutes, at most 30 minutes.
+fn retry_after_ms(tries: u32) -> u64 {
+    (30_000u64 << tries.min(6)).min(30 * 60_000)
+}
+
 fn load_bundles() -> HashMap<String, crate::e2e::KeyBundle> {
     let list: Vec<crate::e2e::KeyBundle> = std::fs::read_to_string(store::data_dir().join("keys.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     list.into_iter().filter(|b| b.verify()).map(|b| (b.peer.clone(), b)).collect()
@@ -536,6 +587,9 @@ async fn run(
     let no_listen = env_flag("CYBERCORD_NO_LISTEN");
     let force_relay = env_flag("CYBERCORD_FORCE_RELAY") || no_listen;
     let allow_loopback = env_flag("CYBERCORD_ALLOW_LOOPBACK");
+    // Test switch: pretend these addresses sit behind a router we cannot pass
+    // directly (only relayed connections to them work). Used by tools/dm_test.py.
+    let no_direct: Vec<String> = std::env::var("CYBERCORD_TEST_NO_DIRECT").map(|v| v.split(',').filter(|s| !s.is_empty()).map(|s| format!("/ip4/{s}/")).collect()).unwrap_or_default();
     //   CYBERCORD_BOT_AS_HUMAN=1  a test bot's frames look like a person's (to test the echo bot)
     let bot_as_human = env_flag("CYBERCORD_BOT_AS_HUMAN");
 
@@ -567,6 +621,15 @@ async fn run(
     let my_mail = IdentTopic::new(format!("cc/mail/{local_id}"));
     swarm.behaviour_mut().gossipsub.subscribe(&my_mail)?;
     let my_mail_hash = my_mail.hash();
+    let post = IdentTopic::new(POST_TOPIC);
+    swarm.behaviour_mut().gossipsub.subscribe(&post)?;
+    let post_hash = post.hash();
+    let mut outbox = load_outbox();
+    emit(&event_tx, UiEvent::Outbox(outbox.keys().cloned().collect()));
+    let mut keys_asked: HashMap<String, Instant> = HashMap::new();
+    let mut talk_shown: HashMap<String, Instant> = HashMap::new();
+    let mut keys_answered: Option<Instant> = None;
+    let mut stranger_rate: HashMap<String, (u64, u32)> = HashMap::new();
     for r in mailbox.recipients() {
         let _ = swarm.behaviour_mut().kad.start_providing(kad::RecordKey::new(&crate::mailbox::key(&r)));
     }
@@ -628,7 +691,15 @@ async fn run(
     // ---- scan, step 2: friends ----
     let mut friends: HashMap<String, Friend> = HashMap::new();
     let mut friend_online: HashMap<String, bool> = HashMap::new();
+    let mut blocked: HashSet<String> = HashSet::new();
     for f in store::load_friends() {
+        if f.blocked {
+            blocked.insert(f.peer_id.clone());
+            continue;
+        }
+        if f.request {
+            emit(&event_tx, UiEvent::DmRequest { peer_id: f.peer_id.clone(), name: f.name.clone() });
+        }
         friend_online.insert(f.peer_id.clone(), false);
         let t = IdentTopic::new(dm_topic(&local_id, &f.peer_id));
         let _ = swarm.behaviour_mut().gossipsub.subscribe(&t);
@@ -723,13 +794,90 @@ async fn run(
             }
         }};
     }
+    // A direct message arrived (any route). Drop it if the sender is blocked or a
+    // stranger writes too much; a first message from someone new makes them a
+    // contact request; confirm receipt either way. Evaluates to "accept it".
+    macro_rules! dm_arrived {
+        ($ev:expr) => {{
+            let ev: &ChatEvent = $ev;
+            let from = ev.from.clone();
+            if !ev.channel.is_dm() || from == local_id {
+                true
+            } else if blocked.contains(&from) {
+                false
+            } else {
+                let stranger = friends.get(&from).map(|f| f.request).unwrap_or(true);
+                let hour = now_ms() / 3_600_000;
+                let e = stranger_rate.entry(from.clone()).or_insert((hour, 0));
+                if e.0 != hour {
+                    *e = (hour, 0);
+                }
+                e.1 += 1;
+                if stranger && e.1 > STRANGER_PER_HOUR {
+                    false
+                } else {
+                    if !friends.contains_key(&from) {
+                        let name = if ev.name.trim().is_empty() { from.chars().take(12).collect() } else { ev.name.trim().to_string() };
+                        let f = Friend { peer_id: from.clone(), name: name.clone(), addrs: Vec::new(), request: true, blocked: false };
+                        store::save_friend(&f);
+                        let t = IdentTopic::new(dm_topic(&local_id, &from));
+                        let _ = swarm.behaviour_mut().gossipsub.subscribe(&t);
+                        topic_of_hash.insert(t.hash(), ChannelId::dm(from.clone()));
+                        friends.insert(from.clone(), f);
+                        friend_online.insert(from.clone(), false);
+                        emit(&event_tx, UiEvent::Friend { peer_id: from.clone(), name: name.clone(), online: false });
+                        emit(&event_tx, UiEvent::DmRequest { peer_id: from.clone(), name });
+                        update_presence(&friends, &connected_peers, &scores, &mut friend_online, &event_tx);
+                    }
+                    let t = IdentTopic::new(dm_topic(&local_id, &from));
+                    let th = t.hash();
+                    let in_room = parse_peer(&from).map(|p| swarm.behaviour().gossipsub.all_peers().any(|(q, ts)| *q == p && ts.iter().any(|x| **x == th))).unwrap_or(false);
+                    let ack = Wire::DmAck { from: local_id.clone(), to: from.clone(), ids: vec![ev.id.clone()] }.encode();
+                    let _ = swarm.behaviour_mut().gossipsub.publish(if in_room { t } else { post.clone() }, ack);
+                    true
+                }
+            }
+        }};
+    }
     // Send a chat event: sealed for a DM friend whose keys are known; if the
     // friend is offline, the sealed letter also goes to up to 3 keepers.
     macro_rules! publish_chat {
         ($topic:expr, $ev:expr) => {{
             let ev: &ChatEvent = $ev;
+            let topic: IdentTopic = $topic;
             let (bytes, sealed) = chat_payload(ev, &local_id, &bundles, None);
-            let r = swarm.behaviour_mut().gossipsub.publish($topic, bytes);
+            let mut r = swarm.behaviour_mut().gossipsub.publish(topic.clone(), bytes);
+            if ev.channel.is_dm() {
+                // Is the recipient in our DM room? A stranger who found me by handle,
+                // or someone I can't connect to directly, is not: then the sealed
+                // letter goes over the post topic, through other users.
+                let th = topic.hash();
+                let peer = ev.channel.channel.clone();
+                let in_room = parse_peer(&peer).map(|p| swarm.behaviour().gossipsub.all_peers().any(|(q, ts)| *q == p && ts.iter().any(|x| **x == th))).unwrap_or(false);
+                if !in_room {
+                    match &sealed {
+                        Some(s) => {
+                            let pr = swarm.behaviour_mut().gossipsub.publish(post.clone(), Wire::Sealed(s.clone()).encode());
+                            if pr.is_ok() {
+                                r = pr;
+                            }
+                        }
+                        None => {
+                            // no keys yet: ask for them; the outbox sends it once they come
+                            if keys_asked.get(&peer).map(|t| t.elapsed().as_secs() >= 60).unwrap_or(true) {
+                                keys_asked.insert(peer.clone(), Instant::now());
+                                let _ = swarm.behaviour_mut().gossipsub.publish(post.clone(), Wire::KeysReq { to: peer.clone() }.encode());
+                            }
+                        }
+                    }
+                }
+                if ev.from == local_id && !outbox.contains_key(&ev.id) {
+                    let now = now_ms();
+                    outbox.insert(ev.id.clone(), OutItem { ev: ev.clone(), created_ms: now, tries: 0, next_ms: now + retry_after_ms(0) });
+                    save_outbox(&outbox);
+                    emit(&event_tx, UiEvent::Outbox(outbox.keys().cloned().collect()));
+                }
+            }
             if let Some(s) = sealed {
                 let friend_on = parse_peer(&ev.channel.channel).map(|p| connected_peers.contains(&p)).unwrap_or(false);
                 if !friend_on {
@@ -878,8 +1026,11 @@ async fn run(
                         let _ = swarm.behaviour_mut().gossipsub.publish(control.clone(), Wire::Score(rec).encode());
                     }
                     Cmd::SetMic(on) => mic.store(on, Ordering::Relaxed),
-                    Cmd::AddFriend(f) => {
+                    Cmd::AddFriend(mut f) => {
                         if f.peer_id == local_id { continue; }
+                        blocked.remove(&f.peer_id);
+                        f.request = false;
+                        f.blocked = false;
                         store::save_friend(&f);
                         let t = IdentTopic::new(dm_topic(&local_id, &f.peer_id));
                         let _ = swarm.behaviour_mut().gossipsub.subscribe(&t);
@@ -1050,6 +1201,27 @@ async fn run(
                         emit(&event_tx, UiEvent::Chat(ev.clone()));
                         let _ = publish_chat!(topic_for(&local_id, &channel), &ev);
                     }
+                    Cmd::AcceptContact(peer) => {
+                        if let Some(f) = friends.get_mut(&peer) {
+                            if f.request {
+                                f.request = false;
+                                store::save_friend(f);
+                            }
+                            emit(&event_tx, UiEvent::Friend { peer_id: peer.clone(), name: f.name.clone(), online: friend_online.get(&peer).copied().unwrap_or(false) });
+                        }
+                    }
+                    Cmd::BlockContact(peer) => {
+                        let name = friends.remove(&peer).map(|f| f.name).unwrap_or_default();
+                        friend_online.remove(&peer);
+                        blocked.insert(peer.clone());
+                        store::save_friend(&Friend { peer_id: peer.clone(), name, addrs: Vec::new(), request: false, blocked: true });
+                        let t = IdentTopic::new(dm_topic(&local_id, &peer));
+                        let _ = swarm.behaviour_mut().gossipsub.unsubscribe(&t);
+                        outbox.retain(|_, o| o.ev.channel.channel != peer);
+                        save_outbox(&outbox);
+                        emit(&event_tx, UiEvent::Outbox(outbox.keys().cloned().collect()));
+                        emit(&event_tx, UiEvent::Unfriend(peer));
+                    }
                     Cmd::SendDm { peer_id, body } => {
                         let ch = ChannelId::dm(peer_id.clone());
                         let mut ev = ChatEvent::new(ch.clone(), name.clone(), body);
@@ -1068,7 +1240,7 @@ async fn run(
             Some(frame) = voice_cap_rx.recv() => {
                 if mic.load(Ordering::Relaxed) {
                     if let Some(room) = &voice_room {
-                        let vf = VoiceFrame { room: room.clone(), name: name.clone(), seq: voice_seq, pcm: frame, bot: false };
+                        let vf = VoiceFrame::compressed(room.clone(), name.clone(), voice_seq, &frame, false);
                         voice_seq = voice_seq.wrapping_add(1);
                         let topic = IdentTopic::new(voice_topic_for(&local_id, room));
                         if swarm.behaviour_mut().gossipsub.publish(topic, Wire::Voice(vf).encode()).is_ok() {
@@ -1104,7 +1276,7 @@ async fn run(
                     _ => None,
                 };
                 if let Some(pcm) = frame {
-                    let vf = VoiceFrame { room: room.clone(), name: name.clone(), seq: voice_seq, pcm, bot: !bot_as_human };
+                    let vf = VoiceFrame::compressed(room.clone(), name.clone(), voice_seq, &pcm, !bot_as_human);
                     voice_seq = voice_seq.wrapping_add(1);
                     let topic = IdentTopic::new(voice_topic_for(&local_id, &room));
                     if swarm.behaviour_mut().gossipsub.publish(topic, Wire::Voice(vf).encode()).is_ok() {
@@ -1124,6 +1296,28 @@ async fn run(
                 }
                 if (profile_due || tick_n % 120 == 0) && !connected_peers.is_empty() {
                     let _ = swarm.behaviour_mut().gossipsub.publish(control.clone(), Wire::Keys(my_keys.clone()).encode());
+                }
+                // unconfirmed direct messages: send again, with growing pauses
+                if tick_n % 2 == 0 && !outbox.is_empty() && !connected_peers.is_empty() {
+                    let now = now_ms();
+                    let stale: Vec<String> = outbox.iter().filter(|(_, o)| now.saturating_sub(o.created_ms) > OUTBOX_DAYS * 86_400_000).map(|(k, _)| k.clone()).collect();
+                    for k in &stale {
+                        outbox.remove(k);
+                    }
+                    let due: Vec<ChatEvent> = outbox.values().filter(|o| o.next_ms <= now).map(|o| o.ev.clone()).take(20).collect();
+                    for ev in &due {
+                        if let Some(o) = outbox.get_mut(&ev.id) {
+                            o.tries += 1;
+                            o.next_ms = now + retry_after_ms(o.tries);
+                        }
+                        let _ = publish_chat!(IdentTopic::new(dm_topic(&local_id, &ev.channel.channel)), ev);
+                    }
+                    if !due.is_empty() || !stale.is_empty() {
+                        save_outbox(&outbox);
+                        if !stale.is_empty() {
+                            emit(&event_tx, UiEvent::Outbox(outbox.keys().cloned().collect()));
+                        }
+                    }
                 }
                 // a keeper hands letters to recipients who are here now
                 if !mailbox.items.is_empty() {
@@ -1145,7 +1339,7 @@ async fn run(
                     mailbox_queries.insert(id);
                 }
                 if voice_room.is_some() {
-                    let buffer_ms = voice_io.as_ref().and_then(|io| io.playback.lock().ok().map(|b| (b.len() as u64 * 1000 / voice::SAMPLE_RATE as u64) as u32)).unwrap_or(0);
+                    let buffer_ms = voice_io.as_ref().map(|io| io.buffered_ms()).unwrap_or(0);
                     emit(&event_tx, UiEvent::VoiceStats { sent: v_sent, recv: v_recv, buffer_ms });
                 }
                 v_sent = 0;
@@ -1541,7 +1735,14 @@ async fn run(
                         }
                         emit(&event_tx, UiEvent::Listening(with_p2p(&address, &local_peer).to_string()));
                     }
-                    SwarmEvent::ConnectionEstablished { peer_id, endpoint, num_established, .. } => {
+                    SwarmEvent::ConnectionEstablished { peer_id, endpoint, num_established, connection_id, .. } => {
+                        if !no_direct.is_empty() {
+                            let ra = endpoint.get_remote_address().to_string();
+                            if !is_circuit(endpoint.get_remote_address()) && no_direct.iter().any(|p| ra.starts_with(p.as_str())) {
+                                swarm.close_connection(connection_id);
+                                continue;
+                            }
+                        }
                         // my profile goes out on my first connection (and when it changes), not on
                         // every connection — otherwise it floods the whole network again and again
                         if connected_peers.is_empty() {
@@ -1793,13 +1994,42 @@ async fn run(
                                 if !ev.admit() {
                                     continue; // forged signature, or an unsigned edit/delete
                                 }
+                                if !dm_arrived!(&ev) {
+                                    continue;
+                                }
                                 accept_chat!(ev, message_author(&message).unwrap_or_default());
                             }
                             Wire::Sealed(_) => {}
+                            Wire::DmAck { from, to, ids } => {
+                                // only the recipient itself can confirm
+                                if to == local_id && message_author(&message).as_deref() == Some(from.as_str()) {
+                                    let done: Vec<String> = ids.into_iter().filter(|i| outbox.get(i).map(|o| o.ev.channel.channel == from).unwrap_or(false)).collect();
+                                    if !done.is_empty() {
+                                        for i in &done {
+                                            outbox.remove(i);
+                                        }
+                                        save_outbox(&outbox);
+                                        emit(&event_tx, UiEvent::Delivered(done));
+                                        emit(&event_tx, UiEvent::Outbox(outbox.keys().cloned().collect()));
+                                    }
+                                }
+                            }
+                            Wire::KeysReq { to } => {
+                                if th == post_hash && to == local_id && keys_answered.map(|t| t.elapsed().as_secs() >= 20).unwrap_or(true) {
+                                    keys_answered = Some(Instant::now());
+                                    let _ = swarm.behaviour_mut().gossipsub.publish(post.clone(), Wire::Keys(my_keys.clone()).encode());
+                                }
+                            }
                             Wire::Keys(b) => {
                                 if b.peer != local_id && b.verify() {
                                     let newer = bundles.get(&b.peer).map(|o| b.ts_ms > o.ts_ms).unwrap_or(true);
                                     if newer {
+                                        // letters waiting for these keys go out on the next tick
+                                        for o in outbox.values_mut() {
+                                            if o.ev.channel.channel == b.peer {
+                                                o.next_ms = 0;
+                                            }
+                                        }
                                         emit(&event_tx, UiEvent::E2e { peer: b.peer.clone() });
                                         bundles.insert(b.peer.clone(), b);
                                         save_bundles(&bundles);
@@ -1820,7 +2050,7 @@ async fn run(
                                 for s in items {
                                     ids.push(s.id.clone());
                                     if let Some(mut ev) = open_sealed(&e2e, &local_id, &s) {
-                                        if ev.admit() {
+                                        if ev.admit() && dm_arrived!(&ev) {
                                             accept_chat!(ev, s.from.clone());
                                         }
                                     }
@@ -1997,15 +2227,22 @@ async fn run(
                             }
                             Wire::Voice(vf) => {
                                 v_recv += 1;
+                                let who = message_author(&message).unwrap_or_else(|| vf.name.clone());
                                 if let (Some(io), None) = (&voice_io, &voice_bot) {
-                                    io.push_playback(&vf.pcm);
+                                    if let Some(f) = vf.frame() {
+                                        io.push_frame(&who, vf.seq, f);
+                                    }
                                 }
                                 if let Some(VoiceBot::Echo { delay_ms }) = &voice_bot {
                                     if !vf.bot && echo_q.len() < 50 * 10 {
-                                        echo_q.push_back((Instant::now() + Duration::from_millis(*delay_ms), vf.pcm.clone()));
+                                        echo_q.push_back((Instant::now() + Duration::from_millis(*delay_ms), vf.pcm48()));
                                     }
                                 }
-                                emit(&event_tx, UiEvent::Talking { name: vf.name });
+                                // the "talking" light: a few times a second is enough for the window
+                                if talk_shown.get(&who).map(|t| t.elapsed().as_millis() >= 250).unwrap_or(true) {
+                                    talk_shown.insert(who, Instant::now());
+                                    emit(&event_tx, UiEvent::Talking { name: vf.name });
+                                }
                             }
                         }
                     }
