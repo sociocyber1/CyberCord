@@ -965,6 +965,8 @@ impl CyberApp {
                         docs::brand(ui, "SocioCyberneering Inc.", 13.0, c.ink2);
                     } else if doc == Doc::Atom {
                         ui.label(RichText::new("Atom-Generator").color(c.ink2).size(13.0).b());
+                    } else if doc == Doc::Seed {
+                        ui.label(RichText::new("Seed-Generator").color(c.ink2).size(13.0).b());
                     } else {
                         ui.label(RichText::new(self.t("words_h")).color(c.ink2).size(13.0).b());
                     }
@@ -1725,8 +1727,15 @@ impl CyberApp {
                         let motto = self.td(&format!("motto_{}", server.slug));
                         let line = if motto.is_empty() { self.t("server_label") } else { motto };
                         ui.add(egui::Label::new(RichText::new(line).color(th().ink2).small()).truncate()).on_hover_text(line);
-                        if server.slug == "atom-generator" && ui.link(RichText::new(self.t("atom_start")).small()).clicked() {
-                            self.doc_open = Some(Doc::Atom);
+                        let start_doc = match server.slug {
+                            "atom-generator" => Some(Doc::Atom),
+                            "seed-generator" => Some(Doc::Seed),
+                            _ => None,
+                        };
+                        if let Some(d) = start_doc {
+                            if ui.link(RichText::new(self.t("atom_start")).small()).clicked() {
+                                self.doc_open = Some(d);
+                            }
                         }
                     });
                 });

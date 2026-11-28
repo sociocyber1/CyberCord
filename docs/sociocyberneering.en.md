@@ -26,7 +26,7 @@ American industrial designer and futurist. Together with Roxanne Meadows he crea
 
 - **No central servers**: no owner, no ads, no single point of failure. The network is its participants.
 - **Background mode**: everyone who stays online helps the network work. Cooperation, not competition.
-- **Topic servers**: SCE, Atom-Generator, Automation, AI Design, ART, Creativity, General-Semantics, Archives, Help.
+- **Topic servers**: SCE, Atom-Generator, Seed-Generator, Automation, AI Design, ART, Creativity, General-Semantics, Archives, Help.
 - **"Words matter"**: no censorship and no bans, only an honest hint to yourself.
 
 ## Communication with Claude

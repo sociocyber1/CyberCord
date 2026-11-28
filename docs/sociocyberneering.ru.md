@@ -26,7 +26,7 @@
 
 - **Нет центральных серверов** — нет владельца, рекламы и точки отказа. Сеть — это сами участники.
 - **Режим в фоне** — каждый, кто остаётся онлайн, помогает сети работать. Это кооперация, а не конкуренция.
-- **Серверы по темам**: SCE, Atom-Generator, Automation, AI Design, ART, Creativity, General-Semantics, Archives, Help.
+- **Серверы по темам**: SCE, Atom-Generator, Seed-Generator, Automation, AI Design, ART, Creativity, General-Semantics, Archives, Help.
 - **«Слова имеют значение»** — без цензуры и банов, только честная подсказка себе самому.
 
 ## Коммуникация с помощью Claude

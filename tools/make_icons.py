@@ -15,6 +15,7 @@ PAL = {
  "red":    ("#ed333b", "#c01c28", "#a51d2d"),
  "brown":  ("#b5835a", "#865e3c", "#63452c"),
  "slate":  ("#8b9eb0", "#5d7385", "#475968"),
+ "leaf":   ("#a3e36b", "#5fa324", "#46801a"),
 }
 W = 'fill="none" stroke="#fff" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"'
 
@@ -42,6 +43,8 @@ glyphs = {
  "sce": ("blue", f'<g {W}><circle cx="32" cy="31" r="16"/><circle cx="32" cy="31" r="8.5"/>{rays(32,31,8.5,16,8,math.pi/8)}</g><circle cx="32" cy="31" r="3.6" fill="#fff"/>'),
  # Atom: three orbits + nucleus
  "atom-generator": ("purple", '<g fill="none" stroke="#fff" stroke-width="2.8">' + "".join(f'<ellipse cx="32" cy="31" rx="18" ry="6.6" transform="rotate({a} 32 31)"/>' for a in (0, 60, 120)) + '</g><circle cx="32" cy="31" r="4" fill="#fff"/>'),
+ # Seed with a sprout: a branching stem (fractal growth) and two leaves
+ "seed-generator": ("leaf", '<ellipse cx="32" cy="45" rx="10" ry="6.5" fill="#fff"/><g fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"><path d="M32 40 V20"/><path d="M32 30 L24 23"/><path d="M32 26 L40 19"/></g><path d="M24 23 q-9 -2 -10 -9 q8 0 10 9z" fill="#fff"/><path d="M40 19 q9 -3 10 -10 q-8 1 -10 10z" fill="#fff"/><circle cx="32" cy="18" r="3" fill="#fff"/>'),
  # Chip with pins
  "automation": ("green", f'<g {W}><rect x="21" y="20" width="22" height="22" rx="3.5"/>' + "".join(f'<line x1="{x}" y1="14" x2="{x}" y2="19"/><line x1="{x}" y1="43" x2="{x}" y2="48"/>' for x in (26, 32, 38)) + "".join(f'<line x1="15" y1="{y}" x2="20" y2="{y}"/><line x1="44" y1="{y}" x2="49" y2="{y}"/>' for y in (25, 31, 37)) + '</g><rect x="27" y="26" width="10" height="10" rx="1.5" fill="#fff"/>'),
  # City skyline + sparkle (AI design / architecture)

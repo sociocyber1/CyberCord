@@ -395,6 +395,7 @@ ext_index_none	Remove index	Убрать индекс	Прибрати інде�
 ext_index_pick	Choose the index	Выбрать индекс	Вибрати індекс					
 motto_sce	A world without politics, poverty and war · Resource-based economy	Мир без политики, нищеты и войн · Ресурсо-ориентированная экономика	Світ без політики, злиднів і воєн · Ресурсо-орієнтована економіка					
 motto_atom-generator	Food and materials from atoms · there's plenty of room at the bottom	Еда и материалы из атомов · внизу полно места (Фейнман)	Їжа й матеріали з атомів · внизу повно місця (Фейнман)					
+motto_seed-generator	A seed is a program for growth · plants repeat their own rules	Семя — программа роста · растения повторяют свои правила	Насіння — програма росту · рослини повторюють свої правила					
 motto_automation	Automation frees people from routine	Автоматизация освобождает людей от рутины	Автоматизація звільняє людей від рутини					
 motto_ai-design	Cities and systems designed by science	Города и системы, спроектированные научно	Міста й системи, спроєктовані науково					
 motto_art	Art for people, not for the market	Искусство для людей, а не для рынка	Мистецтво для людей, а не для ринку					
@@ -448,6 +449,13 @@ ch_embedded-hangout	embedded-hangout	встраиваемые-системы	в�
 ch_embedded-rust	embedded-rust	встраиваемый-rust	вбудований-rust	embedded-rust	rust-embebido	rust-embarqué	嵌入式Rust	組み込みRust
 ch_energy-abundance	energy-abundance	изобилие-энергии	достаток-енергії	energieüberfluss	abundancia-energética	abondance-énergétique	能源充裕	エネルギーの豊かさ
 ch_atom-hypotheses	atom-hypotheses	гипотезы-об-атоме	гіпотези-про-атом	atom-hypothesen	hipótesis-del-átomo	hypothèses-sur-l-atome	原子假说	原子の仮説
+ch_seed-inside	seed-inside	семя-изнутри	насіння-зсередини	samen-innen	semilla-por-dentro	la-graine-dedans	种子内部	種子の中
+ch_fractal-plants	fractal-plants	фракталы-растений	фрактали-рослин	fraktale-pflanzen	plantas-fractales	plantes-fractales	分形植物	フラクタル植物
+ch_growth-log	growth-log	дневник-роста	щоденник-росту	wachstums-log	diario-de-crecimiento	journal-de-croissance	生长日志	成長記録
+ch_artificial-seeds	artificial-seeds	искусственные-семена	штучне-насіння	künstliche-samen	semillas-artificiales	graines-artificielles	人工种子	人工種子
+ch_seed-machine	seed-machine	машина-для-семян	машина-для-насіння	samen-maschine	máquina-de-semillas	machine-à-graines	种子机器	種子マシン
+ch_greenhouse-talk	greenhouse-talk	разговоры-в-теплице	розмови-в-теплиці	gewächshaus-gespräch	charla-de-invernadero	discussion-serre	温室闲谈	温室トーク
+ch_tissue-culture-lab	tissue-culture-lab	лаборатория-культуры-тканей	лабораторія-культури-тканин	gewebekultur-labor	laboratorio-de-cultivo-de-tejidos	labo-culture-tissus	组织培养实验室	組織培養ラボ
 ch_energy-budget	energy-budget	энергетический-бюджет	енергетичний-бюджет	energiebilanz	balance-energético	bilan-énergétique	能量预算	エネルギー収支
 ch_extensional-devices	extensional-devices	экстенсиональные-приёмы	екстенсіональні-прийоми	extensionale-hilfsmittel	recursos-extensionales	outils-extensionnels	外延工具	外延的手法
 ch_faq	faq	частые-вопросы	часті-питання	häufige-fragen	preguntas-frecuentes	faq	常见问题	よくある質問

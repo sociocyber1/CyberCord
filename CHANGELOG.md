@@ -1,5 +1,10 @@
 # История версий
 
+## 0.25.2
+* Новый сервер Seed-Generator (после Atom-Generator): каналы seed-inside, fractal-plants, growth-log, artificial-seeds, seed-machine; голосовые greenhouse-talk, tissue-culture-lab, office-hours; иконка; ветка «Seed-Generator» в Первом городе.
+* Документ `docs/seed-generator.{ru,en}.md` с картинками seed-inside, plant-flow, fractal-plants (L-система, филлотаксис), tomato-cycle, seed-machine; ссылка «С чего начать» под названием сервера.
+* Atom-Generator: пункт о фракталах в живом со ссылкой на Seed-Generator.
+
 ## 0.25.1
 * Atom-Generator: комикс «Фейнман и сборка вещества» (ru — для ru/uk, en — для остальных), гипотезы автора о строении атома (мяч на воде, пустоты нет, пространство-время из микро-шариков) с картинками `atom-waves`, `atom-fractal`; канал `#atom-hypotheses`.
 * Документы: картинки со своими пропорциями (широкие — на всю колонку), щелчок открывает картинку на весь экран, Esc сначала закрывает её; JPEG поддерживается; обратные кавычки в тексте не показываются.

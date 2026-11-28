@@ -235,12 +235,205 @@ for k in range(3):
 b += f'<circle cx="80" cy="150" r="72" fill="none" stroke="{INK2}" stroke-width="5" opacity=".75"/><line x1="131" y1="201" x2="160" y2="232" stroke="{INK2}" stroke-width="10" stroke-linecap="round" opacity=".75"/>'
 imgs["atom-fractal"] = b
 
+def badge(x, y, n, col=None):
+    col = col or INK
+    return f'<circle cx="{x}" cy="{y}" r="11" fill="{col}"/><text x="{x}" y="{y+4.5}" text-anchor="middle" font-family="Inter,DejaVu Sans,sans-serif" font-weight="700" font-size="13" fill="#fff">{n}</text>'
+
+# 10. Inside a tomato seed: coat with hairs, endosperm, coiled embryo; water enters
+b = ''
+cx, cy = 230, 155
+b += f'<g filter="url(#sh)"><ellipse cx="{cx}" cy="{cy}" rx="150" ry="112" fill="#c8a165"/></g>'
+for k in range(64):  # hairs on the coat
+    a = 2 * math.pi * k / 64
+    x1, y1 = cx + 150 * math.cos(a), cy + 112 * math.sin(a)
+    x2, y2 = cx + 162 * math.cos(a + .05), cy + 123 * math.sin(a + .05)
+    b += f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" stroke="#a37a3f" stroke-width="2" stroke-linecap="round"/>'
+b += f'<ellipse cx="{cx}" cy="{cy}" rx="138" ry="100" fill="#f6edd2"/>'
+# coiled embryo: a thick spiral band
+pts = []
+for j in range(0, 181):
+    t = j / 180
+    a = -0.6 + t * 2 * math.pi * 1.15
+    r = 82 - t * 52
+    pts.append((cx + r * math.cos(a) * 1.25, cy + r * math.sin(a) * 0.95))
+d = "M" + " L".join(f"{x:.1f} {y:.1f}" for x, y in pts)
+b += f'<path d="{d}" fill="none" stroke="#7fb34a" stroke-width="22" stroke-linecap="round"/>'
+b += f'<path d="{d}" fill="none" stroke="#a6d46e" stroke-width="12" stroke-linecap="round"/>'
+rx_, ry_ = pts[0]
+b += f'<circle cx="{rx_:.1f}" cy="{ry_:.1f}" r="11" fill="#e9d36a"/>'  # radicle tip
+ex, ey = pts[-1]
+b += f'<ellipse cx="{ex:.1f}" cy="{ey:.1f}" rx="16" ry="10" fill="#5e9a2e" transform="rotate(-30 {ex:.1f} {ey:.1f})"/>'
+# water drops entering through the micropyle (near the radicle)
+for (x, y) in [(rx_ + 34, ry_ - 18), (rx_ + 52, ry_ - 34), (rx_ + 70, ry_ - 50)]:
+    b += f'<path d="M{x:.1f} {y-9:.1f} q7 9 0 14 q-7 -5 0 -14z" fill="{BLUE}"/>'
+# legend badges
+b += badge(cx - 150, cy - 95, 1) + f'<line x1="{cx-140}" y1="{cy-86}" x2="{cx-118}" y2="{cy-66}" stroke="{INK}" stroke-width="2"/>'
+b += badge(cx - 40, cy - 64, 2)
+b += badge(ex + 26, ey - 18, 3, GREEN5)
+b += badge(rx_ + 18, ry_ + 26, 4, ORANGE)
+# right side: what is stored — tiny jars of starch/oil/protein + DNA helix
+hx = 450
+for k in range(14):
+    y = 60 + k * 13
+    w = 26 * math.sin(k * 0.75)
+    b += f'<circle cx="{hx + w:.1f}" cy="{y}" r="5" fill="{BLUE}"/><circle cx="{hx - w:.1f}" cy="{y}" r="5" fill="{RED}"/>'
+    if k % 2 == 0:
+        b += f'<line x1="{hx - w:.1f}" y1="{y}" x2="{hx + w:.1f}" y2="{y}" stroke="{L4}" stroke-width="2"/>'
+b += badge(hx + 48, 70, 5, PURP)
+for k, col in enumerate([YEL, ORANGE, GREEN]):
+    b += f'<g filter="url(#sh)"><rect x="{410 + k*42}" y="238" width="32" height="36" rx="8" fill="{L1}"/></g><circle cx="{426 + k*42}" cy="256" r="9" fill="{col}"/>'
+imgs["seed-inside"] = b
+
+# 11. How a plant builds itself: water and ions from below, CO2 from air, light from above
+b = ''
+b += f'<circle cx="70" cy="58" r="26" fill="{YEL}"/><circle cx="70" cy="58" r="38" fill="{YEL}" opacity=".25"/>'
+for k in range(3):
+    b += f'<line x1="{100+k*12}" y1="{80+k*10}" x2="{170+k*12}" y2="{130+k*10}" stroke="{YEL}" stroke-width="3" stroke-dasharray="6 6" stroke-linecap="round"/>'
+# NFT channel with water film
+b += f'<rect x="30" y="236" width="500" height="40" rx="12" fill="{L1}" stroke="{L4}" stroke-width="2"/><rect x="36" y="258" width="488" height="12" rx="6" fill="{BLUE1}"/>'
+# roots
+for k in range(9):
+    x0 = 280 + (k - 4) * 6
+    b += f'<path d="M280 236 C{x0} 250 {x0 + (k-4)*14} 258 {x0 + (k-4)*20} 268" stroke="#e9e0c0" stroke-width="3" fill="none" stroke-linecap="round"/>'
+# ions in the water
+for k, (x, col) in enumerate([(150, PURP), (190, GREEN), (230, ORANGE), (340, "#ffffff"), (380, PURP), (420, GREEN), (460, ORANGE)]):
+    b += f'<circle cx="{x}" cy="264" r="5" fill="{col}" stroke="{INK2}" stroke-width="1"/>'
+# stem with xylem (blue, up) and phloem (orange, down)
+b += f'<path d="M280 236 C282 190 276 150 280 92" stroke="{GREEN5}" stroke-width="12" fill="none" stroke-linecap="round"/>'
+for k in range(5):
+    y = 220 - k * 30
+    b += f'<path d="M276 {y} l-5 8 h10 z" fill="{BLUE}" transform="rotate(180 276 {y+4})"/>'
+    b += f'<path d="M285 {y-14} l-5 -8 h10 z" fill="{ORANGE}" transform="rotate(180 285 {y-18})"/>'
+# leaves (two levels) with a stoma
+for (x, y, flip) in [(280, 120, 1), (280, 170, -1), (280, 96, -1)]:
+    b += f'<path d="M{x} {y} q{60*flip} -40 {120*flip} -10 q{-60*flip} 30 {-120*flip} 10z" fill="#33d17a" stroke="{GREEN5}" stroke-width="2"/>'
+b += f'<ellipse cx="370" cy="112" rx="7" ry="4" fill="{GREEN5}"/>'
+# CO2 in, O2 out near the leaf
+def mol(x, y, cs):
+    out = ''
+    for i, (dx, c, r) in enumerate(cs):
+        out += f'<circle cx="{x+dx}" cy="{y}" r="{r}" fill="{c}"/>'
+    return out
+b += mol(440, 92, [(-12, RED, 6), (0, INK, 7), (12, RED, 6)]) + f'<path d="M424 100 L392 110" stroke="{INK2}" stroke-width="2.5" marker-end="url(#a)"/>'
+b += mol(450, 150, [(-6, RED, 6), (6, RED, 6)]) + f'<path d="M392 132 L432 146" stroke="{INK2}" stroke-width="2.5"/>'
+# fruit hanging from the second leaf node
+b += f'<path d="M280 170 q-30 4 -44 26" stroke="{GREEN5}" stroke-width="4" fill="none"/><circle cx="226" cy="210" r="22" fill="{RED}"/><path d="M216 190 l10 6 l10 -6" stroke="{GREEN5}" stroke-width="4" fill="none" stroke-linecap="round"/>'
+b += badge(212, 52, 1, YEL) + badge(498, 92, 2, INK) + badge(500, 214, 3, BLUE5) + badge(118, 214, 4, ORANGE) + badge(170, 180, 5, RED)
+imgs["plant-flow"] = b
+
+# 12. Fractal plants: the same rule repeated (L-system), and a sunflower spiral (golden angle)
+def lsys(axiom, rules, n):
+    s_ = axiom
+    for _ in range(n):
+        s_ = "".join(rules.get(ch, ch) for ch in s_)
+    return s_
+def turtle(cmds, x, y, step, ang):
+    stack, a, segs = [], -90.0, []
+    for ch in cmds:
+        if ch == "F":
+            nx, ny = x + step * math.cos(math.radians(a)), y + step * math.sin(math.radians(a))
+            segs.append((x, y, nx, ny, len(stack))); x, y = nx, ny
+        elif ch == "+": a += ang
+        elif ch == "-": a -= ang
+        elif ch == "[": stack.append((x, y, a))
+        elif ch == "]": x, y, a = stack.pop()
+    return segs
+b = f'<rect x="0" y="262" width="560" height="38" fill="url(#hill)"/>'
+rules = {"F": "FF-[-F+F+F]+[+F-F-F]"}
+for i, (n, x0, hgt) in enumerate([(1, 45, 60), (2, 112, 100), (3, 200, 150), (4, 305, 205)]):
+    probe = turtle(lsys("F", rules, n), 0, 0, 1, 22.5)
+    top = -min(min(q[1], q[3]) for q in probe)
+    st = hgt / top
+    for (x1, y1, x2, y2, depth) in turtle(lsys("F", rules, n), x0, 266, st, 22.5):
+        w = max(1.2, 4.2 - depth * 0.9)
+        col = BROWN if depth == 0 else (GREEN5 if depth < 2 else GREEN)
+        b += f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" stroke="{col}" stroke-width="{w:.1f}" stroke-linecap="round"/>'
+    b += badge(x0, 286, n, INK)
+# sunflower head: Vogel's model r = c*sqrt(k), angle = k * 137.508°
+fx, fy = 465, 135
+b += f'<g filter="url(#sh)"><circle cx="{fx}" cy="{fy}" r="88" fill="{YEL}"/></g><circle cx="{fx}" cy="{fy}" r="74" fill="#865e3c"/>'
+for k in range(1, 420):
+    r = 3.55 * math.sqrt(k); a = math.radians(k * 137.508)
+    if r > 72: break
+    b += f'<circle cx="{fx + r*math.cos(a):.1f}" cy="{fy + r*math.sin(a):.1f}" r="{1.3 + r/40:.1f}" fill="{"#f6d32d" if k % 13 == 0 else "#c49a6c"}"/>'
+b += f'<path d="M{fx} {fy+88} V262" stroke="{GREEN5}" stroke-width="6"/>'
+imgs["fractal-plants"] = b
+
+# 13. Tomato life cycle: seed -> sprout -> seedling -> plant -> flower -> green fruit -> red fruit with seeds
+b = ''
+cx, cy, R = 280, 152, 112
+stages = 7
+for k in range(stages):
+    a0 = -math.pi / 2 + 2 * math.pi * k / stages
+    a1 = a0 + 2 * math.pi / stages
+    x0, y0 = cx + R * math.cos(a0 + .28), cy + R * math.sin(a0 + .28)
+    x1, y1 = cx + R * math.cos(a1 - .28), cy + R * math.sin(a1 - .28)
+    b += f'<path d="M{x0:.1f} {y0:.1f} A{R} {R} 0 0 1 {x1:.1f} {y1:.1f}" stroke="{L4}" stroke-width="4" fill="none" stroke-linecap="round"/>'
+    hx, hy = x1, y1
+    b += f'<circle cx="{hx:.1f}" cy="{hy:.1f}" r="4" fill="{L4}"/>'
+def stage(k):
+    a = -math.pi / 2 + 2 * math.pi * k / stages
+    return cx + R * math.cos(a), cy + R * math.sin(a)
+icons = []
+x, y = stage(0); icons.append(f'<ellipse cx="{x}" cy="{y}" rx="12" ry="9" fill="#c8a165" stroke="#a37a3f" stroke-width="2"/>')
+x, y = stage(1); icons.append(f'<ellipse cx="{x-4}" cy="{y+8}" rx="10" ry="7" fill="#c8a165"/><path d="M{x-4} {y+4} q4 -14 10 -18" stroke="{GREEN5}" stroke-width="3" fill="none"/><path d="M{x-6} {y+12} q-2 8 -8 12" stroke="#e9e0c0" stroke-width="2.5" fill="none"/>')
+x, y = stage(2); icons.append(f'<path d="M{x} {y+18} V{y-6}" stroke="{GREEN5}" stroke-width="3"/><ellipse cx="{x-9}" cy="{y-8}" rx="10" ry="4" fill="#33d17a"/><ellipse cx="{x+9}" cy="{y-8}" rx="10" ry="4" fill="#33d17a"/>')
+x, y = stage(3); icons.append(f'<path d="M{x} {y+22} V{y-20}" stroke="{GREEN5}" stroke-width="4"/>' + "".join(f'<path d="M{x} {y+10-i*12} q{16*s} -10 {26*s} -2" stroke="#33d17a" stroke-width="6" fill="none" stroke-linecap="round"/>' for i, s in [(0, 1), (1, -1), (2, 1)]))
+x, y = stage(4); icons.append("".join(f'<ellipse cx="{x+9*math.cos(i*1.2566):.1f}" cy="{y+9*math.sin(i*1.2566):.1f}" rx="8" ry="4" fill="{YEL}" transform="rotate({i*72} {x+9*math.cos(i*1.2566):.1f} {y+9*math.sin(i*1.2566):.1f})"/>' for i in range(5)) + f'<circle cx="{x}" cy="{y}" r="5" fill="{ORANGE}"/>')
+x, y = stage(5); icons.append(f'<circle cx="{x}" cy="{y+4}" r="15" fill="#33d17a"/><path d="M{x-8} {y-10} l8 5 l8 -5" stroke="{GREEN5}" stroke-width="3" fill="none"/>')
+x, y = stage(6); icons.append(f'<circle cx="{x}" cy="{y+4}" r="19" fill="{RED}"/><path d="M{x-9} {y-14} l9 6 l9 -6" stroke="{GREEN5}" stroke-width="3" fill="none"/>')
+for k, ic in enumerate(icons):
+    x, y = stage(k)
+    b += f'<g filter="url(#sh)"><circle cx="{x:.1f}" cy="{y:.1f}" r="30" fill="{L1}"/></g>' + ic
+# centre: a halved fruit with seeds — the cycle closes
+b += f'<circle cx="{cx}" cy="{cy}" r="46" fill="{RED}"/><circle cx="{cx}" cy="{cy}" r="38" fill="#f66151"/>'
+for k in range(3):
+    a = k * 2.094 + .3
+    b += f'<ellipse cx="{cx + 20*math.cos(a):.1f}" cy="{cy + 20*math.sin(a):.1f}" rx="13" ry="10" fill="#ffbe6f" opacity=".85"/>'
+    for j in range(4):
+        b += f'<ellipse cx="{cx + 20*math.cos(a) + (j-1.5)*5:.1f}" cy="{cy + 20*math.sin(a) + (j%2)*4 - 2:.1f}" rx="2.6" ry="2" fill="#f6edd2"/>'
+imgs["tomato-cycle"] = b
+
+# 14. A seed-making line (synthetic seeds): explant -> sterile culture -> embryos -> alginate drops into CaCl2 -> beads -> sprout
+b = f'<rect x="20" y="226" width="520" height="14" rx="7" fill="{L4}"/>'
+arrow = lambda x: f'<path d="M{x} 160 h22 m-8 -7 l8 7 l-8 7" stroke="{INK2}" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+# 1 petri dish with a leaf piece
+b += f'<g filter="url(#sh)"><ellipse cx="62" cy="178" rx="44" ry="16" fill="#dcebfb" stroke="{BLUE}" stroke-width="2"/></g><ellipse cx="62" cy="174" rx="36" ry="11" fill="#f9f06b" opacity=".6"/><path d="M48 172 q14 -12 30 0 q-16 8 -30 0z" fill="#33d17a"/>'
+b += badge(62, 130, 1) + arrow(112)
+# 2 bioreactor flask with embryos
+b += f'<g filter="url(#sh)"><path d="M160 96 h28 v34 l26 60 a10 10 0 0 1 -9 14 h-62 a10 10 0 0 1 -9 -14 l26 -60z" fill="#dcebfb" stroke="{BLUE}" stroke-width="2.5"/></g>'
+b += f'<path d="M146 176 l12 -26 h32 l12 26 a6 6 0 0 1 -5 8 h-46 a6 6 0 0 1 -5 -8z" fill="#8ff0a4" opacity=".7"/>'
+for (x, y) in [(162, 172), (178, 166), (192, 176), (172, 180)]:
+    b += f'<circle cx="{x}" cy="{y}" r="4.5" fill="{GREEN5}"/>'
+b += f'<path d="M174 96 v-14" stroke="{INK2}" stroke-width="3"/><circle cx="174" cy="78" r="5" fill="{INK2}"/>'
+b += badge(174, 60, 2) + arrow(226)
+# 3 nozzle dropping alginate into a beaker of CaCl2
+b += f'<rect x="270" y="56" width="34" height="40" rx="6" fill="{L1}" stroke="{INK2}" stroke-width="2"/><path d="M282 96 h10 l-5 14z" fill="{INK2}"/>'
+for k, y in enumerate([124, 146]):
+    b += f'<circle cx="287" cy="{y}" r="5.5" fill="#dcebfb" stroke="{BLUE}" stroke-width="1.5"/><circle cx="287" cy="{y}" r="2" fill="{GREEN5}"/>'
+b += f'<g filter="url(#sh)"><path d="M252 162 h70 v52 a10 10 0 0 1 -10 10 h-50 a10 10 0 0 1 -10 -10z" fill="#dcebfb" stroke="{BLUE}" stroke-width="2.5"/></g><rect x="255" y="178" width="64" height="40" rx="6" fill="{BLUE1}" opacity=".6"/>'
+for (x, y) in [(270, 206), (290, 210), (306, 200), (282, 194)]:
+    b += f'<circle cx="{x}" cy="{y}" r="6" fill="#f6f5f4" stroke="{BLUE}" stroke-width="1.5"/><circle cx="{x}" cy="{y}" r="2.2" fill="{GREEN5}"/>'
+b += badge(320, 60, 3) + arrow(336)
+# 4 beads: clear capsule with an embryo inside
+for k in range(3):
+    x = 384 + k * 0
+    y = 130 + k * 32
+    b += f'<g filter="url(#sh)"><circle cx="388" cy="{y}" r="14" fill="#f6f5f4" stroke="{BLUE1}" stroke-width="3"/></g><path d="M384 {y+4} q4 -10 8 -6 q-2 6 -8 6z" fill="{GREEN5}"/>'
+b += badge(388, 96, 4) + arrow(420)
+# 5 bead sprouting
+b += f'<circle cx="490" cy="200" r="16" fill="#f6f5f4" stroke="{BLUE1}" stroke-width="3"/><path d="M490 186 V130" stroke="{GREEN5}" stroke-width="4"/>'
+b += f'<path d="M490 146 q-28 -18 -40 -2 q20 10 40 2z" fill="#33d17a"/><path d="M490 140 q28 -20 40 -4 q-20 10 -40 4z" fill="#33d17a"/>'
+b += f'<path d="M488 214 q-6 10 -12 14 M494 214 q4 10 12 12" stroke="#e9e0c0" stroke-width="3" fill="none" stroke-linecap="round"/>'
+b += badge(530, 110, 5, GREEN5)
+imgs["seed-machine"] = b
+
 for name, body in imgs.items():
     p = os.path.join(OUT, name + ".svg")
     open(p, "w").write(svg(body))
     hgt = 260 if name == "structural-differential" else 300
     if hgt != 300:
         open(p, "w").write(svg(body, h=hgt))
-    k = 2 if name in ("atom-waves", "atom-fractal") else 1  # newer pictures: sharp on HiDPI
+    k = 2 if name in ("atom-waves", "atom-fractal", "seed-inside", "plant-flow", "fractal-plants", "tomato-cycle", "seed-machine") else 1  # newer pictures: sharp on HiDPI
     subprocess.run(["rsvg-convert", "-w", str(560 * k), "-h", str(hgt * k), "-o", os.path.join(AS, name + ".png"), p], check=True)
 print("ok", len(imgs))

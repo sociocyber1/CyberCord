@@ -131,6 +131,9 @@ What agrees:
 - **Physics has no empty vacuum either.** Space is filled with quantum fields
   that fluctuate even "in emptiness"; two uncharged plates in a vacuum attract
   (the Casimir effect, measured).
+- **Fractals live in living things too.** A plant repeats the same growth
+  rules: branches, sunflower spirals, Romanesco. How a seed unfolds its
+  shape and where fractals come in — on the Seed-Generator server.
 - **Balls inside balls were found three times:** atom → nucleus (1911) →
   protons and neutrons → quarks (1960s).
 

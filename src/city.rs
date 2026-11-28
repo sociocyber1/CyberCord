@@ -54,6 +54,7 @@ pub const BRANCHES: &[Branch] = br![
     "papers", "science", "Научные статьи", "Papers", "Ищем, читаем и обсуждаем статьи: ссылка, вывод, что проверено.", "Find, read and discuss papers: link, claim, what was tested.";
     // projects
     "atom-generator", "projects", "Atom-Generator", "Atom-Generator", "Машина, собирающая еду и материалы из простых веществ. С чего начать — в документе сервера.", "A machine assembling food and materials from simple substances.";
+    "seed-generator", "projects", "Seed-Generator", "Seed-Generator", "Растения из семян: как семя устроено внутри, фракталы роста, искусственные семена.", "Plants from seeds: inside a seed, fractal growth, artificial seeds.";
     "cybercord", "projects", "CyberCord", "CyberCord", "Развитие этого мессенджера: идеи, ошибки, протокол, переводы.", "Developing this messenger: ideas, bugs, protocol, translations.";
     "hydroponics", "projects", "Гидропоника и аквапоника", "Hydroponics & aquaponics", "Выращивание без почвы, датчики, автоматика, урожай.", "Soil-free growing, sensors, automation, harvests.";
     "energy", "projects", "Энергия", "Energy", "Солнце, ветер, накопители: энергия в изобилии для всех.", "Sun, wind, storage: abundant energy for everyone.";

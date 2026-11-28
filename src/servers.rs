@@ -36,6 +36,14 @@ pub const SERVERS: &[Server] = &[
         icon: include_bytes!("../assets/servers/atom-generator.png"),
     },
     Server {
+        slug: "seed-generator",
+        name: "Seed-Generator",
+        accent: (0x5F, 0xA3, 0x24), // leaf green
+        channels: &["seed-inside", "fractal-plants", "growth-log", "artificial-seeds", "seed-machine"],
+        voice: &["greenhouse-talk", "tissue-culture-lab", "office-hours"],
+        icon: include_bytes!("../assets/servers/seed-generator.png"),
+    },
+    Server {
         slug: "automation",
         name: "Automation",
         accent: (0x2E, 0xC2, 0x7E), // green

@@ -132,6 +132,26 @@ BitTorrent): **где угодно в интернете, без сервера 
 
 ![Добавить друга](docs/img/screen-add-friend.png)
 
+## Что нового в 0.25.2 — сервер Seed-Generator
+
+Новый встроенный сервер **Seed-Generator** — растения из семян. В документе
+«С чего начать» (ссылка под названием сервера):
+
+- как семя устроено внутри и как растение строит себя из воздуха, воды,
+  минералов и света;
+- фракталы у растений: L-системы Линденмайера, спирали подсолнуха
+  (Дуади и Кудер), романеско (Science, 2021), сосуды как фрактальная сеть
+  (Nature, 1999) — и где эта аналогия кончается;
+- весь путь томата от семени до новых семян со сроками;
+- искусственные семена (зародыш в альгинатном шарике) и концепт машины
+  для семян;
+- шаги, с чего начать, и каналы `#seed-inside`, `#fractal-plants`,
+  `#growth-log`, `#artificial-seeds`, `#seed-machine`.
+
+В документе Atom-Generator появилась ссылка на фракталы в живом.
+
+![Одно правило роста после 1–4 шагов и спирали подсолнуха](docs/img/fractal-plants.svg)
+
 ## Что нового в 0.25.1 — Atom-Generator: комикс и гипотезы
 
 Документ сервера Atom-Generator («С чего начать») дополнен:
@@ -820,6 +840,7 @@ cd cybercord-0.25.0-linux-x86_64
 |---|---|
 | SocioCyberneering Co-op | lounge · venus-project-talks · city-design-meetup |
 | Atom-Generator | lab-talk · feynman-reading · office-hours |
+| Seed-Generator | greenhouse-talk · tissue-culture-lab · office-hours |
 | Automation | pcb-review · embedded-hangout · hydroponics-lab |
 | AI Design | design-studio · simulation-jam · claude-news-live |
 | ART | studio · critique-live · chill-and-draw |

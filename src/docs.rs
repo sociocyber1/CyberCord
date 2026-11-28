@@ -17,6 +17,7 @@ pub enum Doc {
     Consequences,
     Sce,
     Atom,
+    Seed,
 }
 
 impl Doc {
@@ -26,6 +27,7 @@ impl Doc {
             "cons" | "consequences" => Some(Doc::Consequences),
             "sce" => Some(Doc::Sce),
             "atom" => Some(Doc::Atom),
+            "seed" => Some(Doc::Seed),
             _ => None,
         }
     }
@@ -42,6 +44,8 @@ impl Doc {
             (Doc::Sce, false) => include_str!("../docs/sociocyberneering.en.md"),
             (Doc::Atom, true) => include_str!("../docs/atom-generator.ru.md"),
             (Doc::Atom, false) => include_str!("../docs/atom-generator.en.md"),
+            (Doc::Seed, true) => include_str!("../docs/seed-generator.ru.md"),
+            (Doc::Seed, false) => include_str!("../docs/seed-generator.en.md"),
         }
     }
 }
@@ -59,6 +63,11 @@ pub fn image(stem: &str) -> Option<(&'static str, &'static [u8], f32)> {
         "atom-generator" => ("doc_atom", include_bytes!("../assets/docs/atom-generator.png"), STD),
         "atom-waves" => ("doc_atom_waves", include_bytes!("../assets/docs/atom-waves.png"), STD),
         "atom-fractal" => ("doc_atom_fractal", include_bytes!("../assets/docs/atom-fractal.png"), STD),
+        "seed-inside" => ("doc_seed_inside", include_bytes!("../assets/docs/seed-inside.png"), STD),
+        "plant-flow" => ("doc_plant_flow", include_bytes!("../assets/docs/plant-flow.png"), STD),
+        "fractal-plants" => ("doc_fractal_plants", include_bytes!("../assets/docs/fractal-plants.png"), STD),
+        "tomato-cycle" => ("doc_tomato_cycle", include_bytes!("../assets/docs/tomato-cycle.png"), STD),
+        "seed-machine" => ("doc_seed_machine", include_bytes!("../assets/docs/seed-machine.png"), STD),
         "atom-comic.ru" => ("doc_atom_comic_ru", include_bytes!("../assets/docs/atom-comic.ru.jpg"), COMIC),
         "atom-comic.en" => ("doc_atom_comic_en", include_bytes!("../assets/docs/atom-comic.en.jpg"), COMIC),
         _ => return None,
@@ -316,7 +325,7 @@ mod tests {
 
     #[test]
     fn all_documents_parse_and_have_pictures() {
-        for stem in ["atom-comic.ru", "atom-comic.en", "atom-waves", "atom-fractal"] {
+        for stem in ["atom-comic.ru", "atom-comic.en", "atom-waves", "atom-fractal", "seed-inside", "plant-flow", "fractal-plants", "tomato-cycle", "seed-machine"] {
             let (_, bytes, aspect) = image(stem).unwrap();
             let img = image::load_from_memory(bytes).unwrap();
             assert!((img.height() as f32 / img.width() as f32 - aspect).abs() < 0.01, "{stem}");
@@ -324,7 +333,7 @@ mod tests {
         // Russian readers get the Russian comic, everyone else the English one
         assert!(Doc::Atom.text(Lang::Ru).contains("atom-comic.ru"));
         assert!(Doc::Atom.text(Lang::En).contains("atom-comic.en"));
-        for d in [Doc::WordsMatter, Doc::Consequences, Doc::Sce, Doc::Atom] {
+        for d in [Doc::WordsMatter, Doc::Consequences, Doc::Sce, Doc::Atom, Doc::Seed] {
             for l in [Lang::Ru, Lang::En] {
                 let blocks = parse(d.text(l));
                 assert!(matches!(blocks.first(), Some(Block::H1(_))), "{d:?}");
