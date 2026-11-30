@@ -81,6 +81,23 @@ pub enum Cmd {
     /// Save a friend (connect code or bare ID), find and dial them, open the DM room.
     AddFriend(Friend),
     SendDm { peer_id: String, body: String },
+    /// Create a server of my own (I'm its owner).
+    CreateGuild { name: String, icon: String, color: [u8; 3], text: Vec<String>, voice: Vec<String> },
+    /// Change my server's name, emoji, colour or channels (owner only).
+    EditGuild(crate::guild::Guild),
+    /// Invite someone (peer id) into a server I'm in; `text` is the human line.
+    InviteToGuild { id: String, peer: String, text: String },
+    LeaveGuild(String),
+    /// Show my screen in the voice room I'm in (0 = smooth, 1 = sharp).
+    ShareScreen { quality: u8 },
+    StopShare,
+    /// Watch someone's screen in my voice room.
+    WatchScreen { peer: String },
+    StopWatch,
+    /// The picture broke: ask the sharer for a full one.
+    AskKeyframe,
+    /// I'm typing in this room.
+    Typing(ChannelId),
     /// Accept someone who wrote first: they become an ordinary contact.
     AcceptContact(String),
     /// Block someone: drop their messages, forget the conversation room.
@@ -168,6 +185,22 @@ pub enum UiEvent {
     FirstSeen(HashMap<String, u64>),
     /// Offline mail I keep for others: letters, for how many people.
     Mail { kept: usize, users: usize },
+    /// The servers I'm in (whenever it changes).
+    Guilds(Vec<crate::guild::Membership>),
+    /// I just created this server.
+    GuildCreated(String),
+    /// Someone added me to a server.
+    GuildJoined { id: String, name: String, by: String },
+    /// Who is in a server right now (heard within 3 minutes).
+    GuildRoster { id: String, members: Vec<crate::guild::Hello> },
+    /// Someone is typing in a room.
+    Typing { channel: ChannelId, name: String },
+    /// Who shows a screen in my voice room: (peer, name).
+    ScreenShares(Vec<(String, String)>),
+    /// My screen share started / stopped / could not start.
+    Sharing { on: bool, error: Option<String> },
+    /// A piece of the stream I'm watching.
+    ScreenFrame { peer: String, key: bool, gap: bool, w: u16, h: u16, data: Vec<u8> },
     /// Someone I have not added wrote to me (by my handle): a new contact request.
     DmRequest { peer_id: String, name: String },
     /// My direct messages the recipient confirmed.
@@ -551,14 +584,61 @@ fn topic_for(local_id: &str, ch: &ChannelId) -> IdentTopic {
 }
 
 /// Publish a blob as chunks on a topic. `round` makes re-sends unique.
-fn publish_blob(swarm: &mut Swarm<CyberBehaviour>, topic: &IdentTopic, hash: &str, bytes: &[u8]) -> usize {
+/// Publish on a gossip topic; on a user-made server's topic the bytes are
+/// first encrypted with the server key (others see only noise).
+fn gp(swarm: &mut Swarm<CyberBehaviour>, gkeys: &HashMap<gossipsub::TopicHash, (String, [u8; 32])>, topic: IdentTopic, data: Vec<u8>) -> Result<gossipsub::MessageId, gossipsub::PublishError> {
+    gp_opt(swarm, gkeys, topic, data, true)
+}
+
+/// `gp`, choosing whether a server envelope may take the common mail route
+/// (not for throwaway signals like "typing").
+fn gp_opt(swarm: &mut Swarm<CyberBehaviour>, gkeys: &HashMap<gossipsub::TopicHash, (String, [u8; 32])>, topic: IdentTopic, data: Vec<u8>, may_post: bool) -> Result<gossipsub::MessageId, gossipsub::PublishError> {
+    let th = topic.hash();
+    let data = match gkeys.get(&th) {
+        Some((g, k)) => {
+            let (n, c) = crate::guild::seal(k, &data);
+            Wire::Enc { g: g.clone(), n, c }.encode()
+        }
+        None => return swarm.behaviour_mut().gossipsub.publish(topic, data),
+    };
+    // A server's room with no member among my neighbours (home routers, no
+    // direct link yet): also post the sealed envelope on the common mail
+    // route, so it still reaches them. Not for voice, not for big pieces.
+    let near = swarm.behaviour().gossipsub.all_peers().any(|(_, ts)| ts.contains(&&th));
+    let fallback = may_post && !near && data.len() <= POST_MAX && !topic.to_string().starts_with("cc/voice/") && !topic.to_string().starts_with("cc/screen/");
+    let r = swarm.behaviour_mut().gossipsub.publish(topic, data.clone());
+    if fallback {
+        let p = swarm.behaviour_mut().gossipsub.publish(IdentTopic::new(POST_TOPIC), data);
+        if r.is_err() {
+            return p;
+        }
+    }
+    r
+}
+
+/// Largest server envelope that may take the common mail route.
+const POST_MAX: usize = 24 * 1024;
+
+/// Topics of a server I'm in: (meta, text channels, voice rooms).
+fn guild_topics(g: &crate::guild::Guild) -> (IdentTopic, Vec<(ChannelId, IdentTopic)>, Vec<IdentTopic>) {
+    let meta = IdentTopic::new(format!("cc/g/{}", g.id));
+    let text = g.text.iter().map(|c| {
+        let ch = ChannelId::new(g.id.clone(), c.clone());
+        let t = IdentTopic::new(ch.topic());
+        (ch, t)
+    }).collect();
+    let voice = g.voice.iter().map(|v| IdentTopic::new(ChannelId::new(g.id.clone(), v.clone()).voice_topic())).collect();
+    (meta, text, voice)
+}
+
+fn publish_blob(swarm: &mut Swarm<CyberBehaviour>, gkeys: &HashMap<gossipsub::TopicHash, (String, [u8; 32])>, topic: &IdentTopic, hash: &str, bytes: &[u8]) -> usize {
     let total = bytes.len().div_ceil(CHUNK).max(1) as u32;
     let round: u64 = rand::random();
     let mut sent = 0;
     for (idx, chunk) in bytes.chunks(CHUNK).enumerate() {
         let data = base64::engine::general_purpose::STANDARD.encode(chunk);
         let w = Wire::BlobChunk { hash: hash.to_string(), idx: idx as u32, total, round, data };
-        if swarm.behaviour_mut().gossipsub.publish(topic.clone(), w.encode()).is_ok() {
+        if gp(swarm, gkeys, topic.clone(), w.encode()).is_ok() {
             sent += 1;
         }
     }
@@ -624,6 +704,45 @@ async fn run(
     let post = IdentTopic::new(POST_TOPIC);
     swarm.behaviour_mut().gossipsub.subscribe(&post)?;
     let post_hash = post.hash();
+    // user-made servers: keys by topic, memberships, who is here
+    let mut gkeys: HashMap<gossipsub::TopicHash, (String, [u8; 32])> = HashMap::new();
+    let mut memberships: HashMap<String, crate::guild::Membership> = HashMap::new();
+    let mut rosters: HashMap<String, HashMap<String, crate::guild::Hello>> = HashMap::new();
+    let mut hello_sent: HashMap<String, Instant> = HashMap::new();
+    // when I last greeted a given member of a given server (answers to newcomers)
+    let mut greeted: HashMap<(String, String), Instant> = HashMap::new();
+    // screen sharing
+    let (screen_tx, mut screen_rx) = tokio::sync::mpsc::unbounded_channel::<crate::screen::Encoded>();
+    let (share_ok_tx, mut share_ok_rx) = tokio::sync::mpsc::unbounded_channel::<Result<crate::screen::Sharer, String>>();
+    let mut sharer: Option<crate::screen::Sharer> = None;
+    let mut share_room: Option<ChannelId> = None;
+    let mut share_said = Instant::now() - Duration::from_secs(60);
+    let mut key_forced = Instant::now() - Duration::from_secs(60);
+    let mut shares: HashMap<String, (String, Instant)> = HashMap::new();
+    // (sharer, topic, last seq, got a full picture, last key request)
+    let mut watching: Option<(String, IdentTopic, Option<u32>, bool, Instant)> = None;
+    // when the last piece of the watched stream came (or watching began)
+    let mut watch_fed = Instant::now();
+    let mut relay_asked = Instant::now() - Duration::from_secs(60);
+    // streams I carry for others who can't reach the sharer: topic → until
+    let mut carrying: HashMap<String, Instant> = HashMap::new();
+    for m in crate::guild::load() {
+        if let Some(k) = m.key_bytes() {
+            let (meta, text, voice) = guild_topics(&m.guild);
+            let _ = swarm.behaviour_mut().gossipsub.subscribe(&meta);
+            gkeys.insert(meta.hash(), (m.guild.id.clone(), k));
+            for (ch, t) in text {
+                let _ = swarm.behaviour_mut().gossipsub.subscribe(&t);
+                gkeys.insert(t.hash(), (m.guild.id.clone(), k));
+                topic_of_hash.insert(t.hash(), ch);
+            }
+            for t in voice {
+                gkeys.insert(t.hash(), (m.guild.id.clone(), k));
+            }
+            memberships.insert(m.guild.id.clone(), m);
+        }
+    }
+    emit(&event_tx, UiEvent::Guilds(memberships.values().cloned().collect()));
     let mut outbox = load_outbox();
     emit(&event_tx, UiEvent::Outbox(outbox.keys().cloned().collect()));
     let mut keys_asked: HashMap<String, Instant> = HashMap::new();
@@ -794,6 +913,63 @@ async fn run(
             }
         }};
     }
+    // Screen topics of user servers are encrypted with the server key too.
+    macro_rules! screen_key {
+        ($room:expr, $topic:expr) => {{
+            let room: &ChannelId = $room;
+            if let Some(k) = memberships.get(&room.guild).and_then(|m| m.key_bytes()) {
+                gkeys.insert($topic.hash(), (room.guild.clone(), k));
+            }
+        }};
+    }
+    macro_rules! stop_share {
+        () => {{
+            if sharer.take().is_some() {
+                if let Some(room) = share_room.take() {
+                    let vt = IdentTopic::new(voice_topic_for(&local_id, &room));
+                    let _ = gp(&mut swarm, &gkeys, vt, Wire::ScreenOff { peer: local_id.clone(), ts: now_ms() }.encode());
+                    let st = IdentTopic::new(screen_topic_for(&local_id, &room, &local_id));
+                    let _ = swarm.behaviour_mut().gossipsub.unsubscribe(&st);
+                }
+                emit(&event_tx, UiEvent::Sharing { on: false, error: None });
+            }
+        }};
+    }
+    macro_rules! stop_watch {
+        () => {{
+            if let Some((_, t, _, _, _)) = watching.take() {
+                let _ = swarm.behaviour_mut().gossipsub.unsubscribe(&t);
+            }
+        }};
+    }
+    // Become a member of a server (new, or a newer description of one I'm in).
+    macro_rules! join_guild {
+        ($m:expr) => {{
+            let m: crate::guild::Membership = $m;
+            if let Some(k) = m.key_bytes() {
+                let (meta, text, voice) = guild_topics(&m.guild);
+                let _ = swarm.behaviour_mut().gossipsub.subscribe(&meta);
+                gkeys.insert(meta.hash(), (m.guild.id.clone(), k));
+                for (ch, t) in text {
+                    let _ = swarm.behaviour_mut().gossipsub.subscribe(&t);
+                    gkeys.insert(t.hash(), (m.guild.id.clone(), k));
+                    topic_of_hash.insert(t.hash(), ch);
+                }
+                for t in voice {
+                    gkeys.insert(t.hash(), (m.guild.id.clone(), k));
+                }
+                let gid = m.guild.id.clone();
+                memberships.insert(gid.clone(), m);
+                crate::guild::save(&memberships.values().cloned().collect::<Vec<_>>());
+                emit(&event_tx, UiEvent::Guilds(memberships.values().cloned().collect()));
+                // say hello so the others see me at once
+                let hello = crate::guild::Hello { peer: local_id.clone(), name: name.clone(), voice: None, ts_ms: now_ms() };
+                let rev = memberships.get(&gid).map(|m| m.guild.rev).unwrap_or(0);
+                let _ = gp(&mut swarm, &gkeys, IdentTopic::new(format!("cc/g/{gid}")), Wire::GuildHello { hello, rev }.encode());
+                hello_sent.insert(gid, Instant::now());
+            }
+        }};
+    }
     // A direct message arrived (any route). Drop it if the sender is blocked or a
     // stranger writes too much; a first message from someone new makes them a
     // contact request; confirm receipt either way. Evaluates to "accept it".
@@ -829,11 +1005,27 @@ async fn run(
                         emit(&event_tx, UiEvent::DmRequest { peer_id: from.clone(), name });
                         update_presence(&friends, &connected_peers, &scores, &mut friend_online, &event_tx);
                     }
+                    // an invitation to a server: join it (the user can leave any time)
+                    if let Some((m, _)) = crate::guild::parse_invite(&ev.body) {
+                        let newer = memberships.get(&m.guild.id).map(|o| m.guild.rev > o.guild.rev).unwrap_or(true);
+                        if newer {
+                            let first = !memberships.contains_key(&m.guild.id);
+                            let gname = m.guild.name.clone();
+                            let gid = m.guild.id.clone();
+                            let mut m = m;
+                            m.by = from.clone();
+                            m.joined_ms = now_ms();
+                            join_guild!(m);
+                            if first {
+                                emit(&event_tx, UiEvent::GuildJoined { id: gid, name: gname, by: ev.name.clone() });
+                            }
+                        }
+                    }
                     let t = IdentTopic::new(dm_topic(&local_id, &from));
                     let th = t.hash();
                     let in_room = parse_peer(&from).map(|p| swarm.behaviour().gossipsub.all_peers().any(|(q, ts)| *q == p && ts.iter().any(|x| **x == th))).unwrap_or(false);
                     let ack = Wire::DmAck { from: local_id.clone(), to: from.clone(), ids: vec![ev.id.clone()] }.encode();
-                    let _ = swarm.behaviour_mut().gossipsub.publish(if in_room { t } else { post.clone() }, ack);
+                    let _ = gp(&mut swarm, &gkeys, if in_room { t } else { post.clone() }, ack);
                     true
                 }
             }
@@ -846,7 +1038,12 @@ async fn run(
             let ev: &ChatEvent = $ev;
             let topic: IdentTopic = $topic;
             let (bytes, sealed) = chat_payload(ev, &local_id, &bundles, None);
-            let mut r = swarm.behaviour_mut().gossipsub.publish(topic.clone(), bytes);
+            // a server invitation carries the server key: only ever sealed
+            let mut r = if sealed.is_none() && ev.channel.is_dm() && crate::guild::has_invite(&ev.body) {
+                Err(gossipsub::PublishError::InsufficientPeers)
+            } else {
+                gp(&mut swarm, &gkeys, topic.clone(), bytes)
+            };
             if ev.channel.is_dm() {
                 // Is the recipient in our DM room? A stranger who found me by handle,
                 // or someone I can't connect to directly, is not: then the sealed
@@ -857,7 +1054,7 @@ async fn run(
                 if !in_room {
                     match &sealed {
                         Some(s) => {
-                            let pr = swarm.behaviour_mut().gossipsub.publish(post.clone(), Wire::Sealed(s.clone()).encode());
+                            let pr = gp(&mut swarm, &gkeys, post.clone(), Wire::Sealed(s.clone()).encode());
                             if pr.is_ok() {
                                 r = pr;
                             }
@@ -866,7 +1063,7 @@ async fn run(
                             // no keys yet: ask for them; the outbox sends it once they come
                             if keys_asked.get(&peer).map(|t| t.elapsed().as_secs() >= 60).unwrap_or(true) {
                                 keys_asked.insert(peer.clone(), Instant::now());
-                                let _ = swarm.behaviour_mut().gossipsub.publish(post.clone(), Wire::KeysReq { to: peer.clone() }.encode());
+                                let _ = gp(&mut swarm, &gkeys, post.clone(), Wire::KeysReq { to: peer.clone(), ts: now_ms() }.encode());
                             }
                         }
                     }
@@ -885,7 +1082,7 @@ async fn run(
                     let mut ks: Vec<(&String, &(f64, u64))> = keepers.iter().filter(|(k, (_, t))| **k != ev.channel.channel && now.saturating_sub(*t) < ONLINE_MS + 10_000 && parse_peer(k).map(|p| connected_peers.contains(&p)).unwrap_or(false)).collect();
                     ks.sort_by(|a, b| b.1 .0.partial_cmp(&a.1 .0).unwrap_or(std::cmp::Ordering::Equal));
                     for (k, _) in ks.into_iter().take(3) {
-                        let _ = swarm.behaviour_mut().gossipsub.publish(IdentTopic::new(format!("cc/mail/{k}")), Wire::MailPut { item: s.clone() }.encode());
+                        let _ = gp(&mut swarm, &gkeys, IdentTopic::new(format!("cc/mail/{k}")), Wire::MailPut { item: s.clone() }.encode());
                     }
                 }
             }
@@ -985,9 +1182,13 @@ async fn run(
                         } else {
                             IdentTopic::new(channel.topic())
                         };
-                        let _ = swarm.behaviour_mut().gossipsub.publish(topic, Wire::SyncReq { channel, since_ms, nonce: rand::random() }.encode());
+                        let _ = gp(&mut swarm, &gkeys, topic, Wire::SyncReq { channel, since_ms, nonce: rand::random() }.encode());
                     }
                     Cmd::JoinVoice { channel } => {
+                        stop_share!();
+                        stop_watch!();
+                        shares.clear();
+                        emit(&event_tx, UiEvent::ScreenShares(Vec::new()));
                         if let Some(prev) = voice_room.take() {
                             let _ = swarm.behaviour_mut().gossipsub.unsubscribe(&IdentTopic::new(voice_topic_for(&local_id, &prev)));
                         }
@@ -997,8 +1198,12 @@ async fn run(
                         voice_room = Some(channel.clone());
                         mic.store(false, Ordering::Relaxed);
                         emit(&event_tx, UiEvent::VoiceJoined { room: Some(format!("{}/{}", channel.guild, channel.channel)) });
+                        if let Some(m) = memberships.get(&channel.guild) {
+                            let h = crate::guild::Hello { peer: local_id.clone(), name: name.clone(), voice: Some(channel.channel.clone()), ts_ms: now_ms() };
+                            let _ = gp(&mut swarm, &gkeys, IdentTopic::new(format!("cc/g/{}", channel.guild)), Wire::GuildHello { hello: h, rev: m.guild.rev }.encode());
+                        }
                         let rec = ScoreRec { peer: local_id.clone(), name: name.clone(), score: last_score, ts_ms: now_ms(), reachable: reachable == Some(true), voice: public_room(&voice_room), listed, status: status.clone(), keeper: keeper_on && voice_room.is_none() };
-                        let _ = swarm.behaviour_mut().gossipsub.publish(control.clone(), Wire::Score(rec).encode());
+                        let _ = gp(&mut swarm, &gkeys, control.clone(), Wire::Score(rec).encode());
                     }
                     Cmd::MakeReport { target, msg, channel, category } => {
                         let (kp, tx) = (keypair.clone(), bg_tx.clone());
@@ -1013,17 +1218,25 @@ async fn run(
                     }
                     Cmd::Call { peer, id, kind, round } => {
                         let t = IdentTopic::new(dm_topic(&local_id, &peer));
-                        let _ = swarm.behaviour_mut().gossipsub.publish(t, Wire::Call { id, kind, name: name.clone(), round }.encode());
+                        let _ = gp(&mut swarm, &gkeys, t, Wire::Call { id, kind, name: name.clone(), round }.encode());
                     }
                     Cmd::LeaveVoice => {
+                        stop_share!();
+                        stop_watch!();
+                        shares.clear();
+                        emit(&event_tx, UiEvent::ScreenShares(Vec::new()));
                         if let Some(prev) = voice_room.take() {
                             let _ = swarm.behaviour_mut().gossipsub.unsubscribe(&IdentTopic::new(voice_topic_for(&local_id, &prev)));
+                            if let Some(m) = memberships.get(&prev.guild) {
+                                let h = crate::guild::Hello { peer: local_id.clone(), name: name.clone(), voice: None, ts_ms: now_ms() };
+                                let _ = gp(&mut swarm, &gkeys, IdentTopic::new(format!("cc/g/{}", prev.guild)), Wire::GuildHello { hello: h, rev: m.guild.rev }.encode());
+                            }
                         }
                         mic.store(false, Ordering::Relaxed);
                         voice_io = None;
                         emit(&event_tx, UiEvent::VoiceJoined { room: None });
                         let rec = ScoreRec { peer: local_id.clone(), name: name.clone(), score: last_score, ts_ms: now_ms(), reachable: reachable == Some(true), voice: public_room(&voice_room), listed, status: status.clone(), keeper: keeper_on && voice_room.is_none() };
-                        let _ = swarm.behaviour_mut().gossipsub.publish(control.clone(), Wire::Score(rec).encode());
+                        let _ = gp(&mut swarm, &gkeys, control.clone(), Wire::Score(rec).encode());
                     }
                     Cmd::SetMic(on) => mic.store(on, Ordering::Relaxed),
                     Cmd::AddFriend(mut f) => {
@@ -1101,12 +1314,12 @@ async fn run(
                         profiles.insert(local_id.clone(), p.clone());
                         crate::profile::save_all(&profiles.values().cloned().collect::<Vec<_>>());
                         emit(&event_tx, UiEvent::Profile(p.clone()));
-                        let _ = swarm.behaviour_mut().gossipsub.publish(control.clone(), Wire::Profile(p).encode());
+                        let _ = gp(&mut swarm, &gkeys, control.clone(), Wire::Profile(p).encode());
                     }
                     Cmd::SetStatus(st) => {
                         status = st;
                         let rec = ScoreRec { peer: local_id.clone(), name: name.clone(), score: last_score, ts_ms: now_ms(), reachable: reachable == Some(true), voice: public_room(&voice_room), listed, status: status.clone(), keeper: keeper_on && voice_room.is_none() };
-                        let _ = swarm.behaviour_mut().gossipsub.publish(control.clone(), Wire::Score(rec).encode());
+                        let _ = gp(&mut swarm, &gkeys, control.clone(), Wire::Score(rec).encode());
                     }
                     Cmd::ShareFile { channel, path, body } => {
                         let tx = bg_tx.clone();
@@ -1173,7 +1386,7 @@ async fn run(
                         emit(&event_tx, UiEvent::BlobReady { hash: hash.clone() });
                         let topic = topic_for(&local_id, &channel);
                         let _ = publish_chat!(topic.clone(), &ev);
-                        let n = publish_blob(&mut swarm, &topic, &hash, &bytes);
+                        let n = publish_blob(&mut swarm, &gkeys, &topic, &hash, &bytes);
                         last_served.insert(hash, Instant::now());
                         if n == 0 {
                             emit(&event_tx, UiEvent::Status("media saved; it is delivered when someone in the room is online".into()));
@@ -1183,7 +1396,7 @@ async fn run(
                         if !store::has_blob(&hash) && !wanted.contains_key(&hash) {
                             // Ask right away; the tick retries a few times.
                             let topic = topic_for(&local_id, &channel);
-                            let _ = swarm.behaviour_mut().gossipsub.publish(topic, Wire::BlobReq { hash: hash.clone(), nonce: rand::random() }.encode());
+                            let _ = gp(&mut swarm, &gkeys, topic, Wire::BlobReq { hash: hash.clone(), nonce: rand::random() }.encode());
                             wanted.insert(hash, (channel, Instant::now(), 1));
                         }
                     }
@@ -1200,6 +1413,121 @@ async fn run(
                         }
                         emit(&event_tx, UiEvent::Chat(ev.clone()));
                         let _ = publish_chat!(topic_for(&local_id, &channel), &ev);
+                    }
+                    Cmd::CreateGuild { name: gname, icon, color, text, voice } => {
+                        let t: Vec<&str> = text.iter().map(String::as_str).collect();
+                        let v: Vec<&str> = voice.iter().map(String::as_str).collect();
+                        let m = crate::guild::Guild::create(&keypair, &gname, &icon, color, &t, &v);
+                        let gid = m.guild.id.clone();
+                        join_guild!(m);
+                        emit(&event_tx, UiEvent::GuildCreated(gid));
+                    }
+                    Cmd::EditGuild(mut g) => {
+                        // only the owner can change the description
+                        if let Some(m) = memberships.get(&g.id).cloned() {
+                            if m.guild.owner == local_id {
+                                g.rev = m.guild.rev + 1;
+                                g.ts_ms = now_ms();
+                                g.text = g.text.iter().map(|c| crate::guild::clean_channel(c)).filter(|c| !c.is_empty()).collect();
+                                g.voice = g.voice.iter().map(|c| crate::guild::clean_channel(c)).filter(|c| !c.is_empty()).collect();
+                                if g.text.is_empty() {
+                                    g.text.push("general".into());
+                                }
+                                g.sign(&keypair);
+                                let mut m2 = m.clone();
+                                m2.guild = g.clone();
+                                join_guild!(m2);
+                                let _ = gp(&mut swarm, &gkeys, IdentTopic::new(format!("cc/g/{}", g.id)), Wire::GuildMeta(g).encode());
+                            }
+                        }
+                    }
+                    Cmd::InviteToGuild { id, peer, text } => {
+                        if let Some(m) = memberships.get(&id).cloned() {
+                            if peer != local_id {
+                                // make sure we can talk to them, then send the sealed invitation
+                                if !friends.contains_key(&peer) {
+                                    let f = Friend { peer_id: peer.clone(), name: short_id(&peer), addrs: Vec::new(), request: false, blocked: false };
+                                    let t = IdentTopic::new(dm_topic(&local_id, &peer));
+                                    let _ = swarm.behaviour_mut().gossipsub.subscribe(&t);
+                                    topic_of_hash.insert(t.hash(), ChannelId::dm(peer.clone()));
+                                    let _ = f;
+                                }
+                                let ch = ChannelId::dm(peer.clone());
+                                let mut ev = ChatEvent::new(ch.clone(), name.clone(), crate::guild::invite_body(&m, &text));
+                                ev.sign(&keypair);
+                                seen_ids.entry(ch).or_default().insert(ev.id.clone());
+                                store::append(&ev);
+                                emit(&event_tx, UiEvent::Chat(ev.clone()));
+                                let t = IdentTopic::new(dm_topic(&local_id, &peer));
+                                let _ = publish_chat!(t, &ev);
+                            }
+                        }
+                    }
+                    Cmd::ShareScreen { quality } => {
+                        if sharer.is_some() {
+                            continue;
+                        }
+                        if voice_room.is_none() {
+                            emit(&event_tx, UiEvent::Sharing { on: false, error: Some("join a voice room first".into()) });
+                            continue;
+                        }
+                        // starting may wait for the desktop's permission: not on this loop
+                        let (tx, ok) = (screen_tx.clone(), share_ok_tx.clone());
+                        std::thread::spawn(move || {
+                            let _ = ok.send(crate::screen::Sharer::start(crate::screen::Quality::from_u8(quality), 0, tx));
+                        });
+                    }
+                    Cmd::StopShare => stop_share!(),
+                    Cmd::WatchScreen { peer } => {
+                        stop_watch!();
+                        if let Some(room) = voice_room.clone() {
+                            let t = IdentTopic::new(screen_topic_for(&local_id, &room, &peer));
+                            screen_key!(&room, t);
+                            let _ = swarm.behaviour_mut().gossipsub.subscribe(&t);
+                            let mut far = true;
+                            if let Some(pid) = parse_peer(&peer) {
+                                far = !connected_peers.contains(&pid);
+                                if far {
+                                    dial_peer(&mut swarm, pid, book.addrs(&pid));
+                                }
+                            }
+                            // not connected to the sharer: ask the room to carry it right away
+                            watch_fed = if far { Instant::now() - Duration::from_secs(60) } else { Instant::now() };
+                            relay_asked = Instant::now() - Duration::from_secs(60);
+                            watching = Some((peer, t, None, false, Instant::now() - Duration::from_secs(60)));
+                        }
+                    }
+                    Cmd::StopWatch => stop_watch!(),
+                    Cmd::Typing(ch) => {
+                        let t = topic_for(&local_id, &ch);
+                        let _ = gp_opt(&mut swarm, &gkeys, t, Wire::Typing { name: name.clone(), ts: now_ms() }.encode(), false);
+                    }
+                    Cmd::AskKeyframe => {
+                        if let Some((peer, t, _, got, at)) = watching.as_mut() {
+                            if at.elapsed() >= Duration::from_millis(900) {
+                                *at = Instant::now();
+                                *got = false;
+                                let _ = gp(&mut swarm, &gkeys, t.clone(), Wire::ScreenKeyReq { to: peer.clone(), ts: now_ms() }.encode());
+                            }
+                        }
+                    }
+                    Cmd::LeaveGuild(id) => {
+                        if let Some(m) = memberships.remove(&id) {
+                            let (meta, text, voice) = guild_topics(&m.guild);
+                            let _ = swarm.behaviour_mut().gossipsub.unsubscribe(&meta);
+                            gkeys.remove(&meta.hash());
+                            for (_, t) in text {
+                                let _ = swarm.behaviour_mut().gossipsub.unsubscribe(&t);
+                                gkeys.remove(&t.hash());
+                                topic_of_hash.remove(&t.hash());
+                            }
+                            for t in voice {
+                                gkeys.remove(&t.hash());
+                            }
+                            rosters.remove(&id);
+                            crate::guild::save(&memberships.values().cloned().collect::<Vec<_>>());
+                            emit(&event_tx, UiEvent::Guilds(memberships.values().cloned().collect()));
+                        }
                     }
                     Cmd::AcceptContact(peer) => {
                         if let Some(f) = friends.get_mut(&peer) {
@@ -1237,13 +1565,37 @@ async fn run(
                 }
             }
 
+            Some(res) = share_ok_rx.recv() => {
+                match (res, voice_room.clone()) {
+                    (Ok(s), Some(room)) => {
+                        let st = IdentTopic::new(screen_topic_for(&local_id, &room, &local_id));
+                        screen_key!(&room, st);
+                        let _ = swarm.behaviour_mut().gossipsub.subscribe(&st);
+                        sharer = Some(s);
+                        share_room = Some(room);
+                        share_said = Instant::now() - Duration::from_secs(60);
+                        emit(&event_tx, UiEvent::Sharing { on: true, error: None });
+                    }
+                    (Ok(_), None) => emit(&event_tx, UiEvent::Sharing { on: false, error: None }),
+                    (Err(e), _) => emit(&event_tx, UiEvent::Sharing { on: false, error: Some(e) }),
+                }
+            }
+
+            Some(e) = screen_rx.recv() => {
+                if let (Some(_), Some(room)) = (&sharer, &share_room) {
+                    let st = IdentTopic::new(screen_topic_for(&local_id, room, &local_id));
+                    let data = base64::engine::general_purpose::STANDARD.encode(&e.data);
+                    let _ = gp(&mut swarm, &gkeys, st, Wire::ScreenFrame { seq: e.seq, key: e.key, w: e.w, h: e.h, data }.encode());
+                }
+            }
+
             Some(frame) = voice_cap_rx.recv() => {
                 if mic.load(Ordering::Relaxed) {
                     if let Some(room) = &voice_room {
                         let vf = VoiceFrame::compressed(room.clone(), name.clone(), voice_seq, &frame, false);
                         voice_seq = voice_seq.wrapping_add(1);
                         let topic = IdentTopic::new(voice_topic_for(&local_id, room));
-                        if swarm.behaviour_mut().gossipsub.publish(topic, Wire::Voice(vf).encode()).is_ok() {
+                        if gp(&mut swarm, &gkeys, topic, Wire::Voice(vf).encode()).is_ok() {
                             v_sent += 1;
                         }
                     }
@@ -1279,7 +1631,7 @@ async fn run(
                     let vf = VoiceFrame::compressed(room.clone(), name.clone(), voice_seq, &pcm, !bot_as_human);
                     voice_seq = voice_seq.wrapping_add(1);
                     let topic = IdentTopic::new(voice_topic_for(&local_id, &room));
-                    if swarm.behaviour_mut().gossipsub.publish(topic, Wire::Voice(vf).encode()).is_ok() {
+                    if gp(&mut swarm, &gkeys, topic, Wire::Voice(vf).encode()).is_ok() {
                         v_sent += 1;
                     }
                 }
@@ -1287,6 +1639,22 @@ async fn run(
 
             _ = ticker.tick() => {
                 tick_n += 1;
+                if tick_n % 12 == 3 && !memberships.is_empty() && !connected_peers.is_empty() {
+                    for (gid, m) in memberships.iter() {
+                        let h = crate::guild::Hello { peer: local_id.clone(), name: name.clone(), voice: voice_room.as_ref().filter(|r| &r.guild == gid).map(|r| r.channel.clone()), ts_ms: now_ms() };
+                        let _ = gp(&mut swarm, &gkeys, IdentTopic::new(format!("cc/g/{gid}")), Wire::GuildHello { hello: h, rev: m.guild.rev }.encode());
+                    }
+                    greeted.retain(|_, t| t.elapsed().as_secs() < 60);
+                    // forget members not heard for 3 minutes
+                    let now = now_ms();
+                    for (gid, r) in rosters.iter_mut() {
+                        let before = r.len();
+                        r.retain(|_, h| now.saturating_sub(h.ts_ms) < 180_000);
+                        if r.len() != before {
+                            emit(&event_tx, UiEvent::GuildRoster { id: gid.clone(), members: r.values().cloned().collect() });
+                        }
+                    }
+                }
                 if first_seen_dirty && tick_n % 12 == 0 {
                     first_seen_dirty = false;
                     if let Ok(t) = serde_json::to_string(&first_seen) {
@@ -1295,7 +1663,7 @@ async fn run(
                     emit(&event_tx, UiEvent::FirstSeen(first_seen.clone()));
                 }
                 if (profile_due || tick_n % 120 == 0) && !connected_peers.is_empty() {
-                    let _ = swarm.behaviour_mut().gossipsub.publish(control.clone(), Wire::Keys(my_keys.clone()).encode());
+                    let _ = gp(&mut swarm, &gkeys, control.clone(), Wire::Keys(my_keys.clone()).encode());
                 }
                 // unconfirmed direct messages: send again, with growing pauses
                 if tick_n % 2 == 0 && !outbox.is_empty() && !connected_peers.is_empty() {
@@ -1326,7 +1694,7 @@ async fn run(
                         let here = parse_peer(&r).map(|p| connected_peers.contains(&p)).unwrap_or(false);
                         if here && mail_sent.get(&r).map(|t| t.elapsed().as_secs() >= 20).unwrap_or(true) {
                             for chunk in mailbox.for_recipient(&r).chunks(40) {
-                                let _ = swarm.behaviour_mut().gossipsub.publish(IdentTopic::new(format!("cc/mail/{r}")), Wire::MailDrop { items: chunk.to_vec() }.encode());
+                                let _ = gp(&mut swarm, &gkeys, IdentTopic::new(format!("cc/mail/{r}")), Wire::MailDrop { items: chunk.to_vec() }.encode());
                             }
                             mail_sent.insert(r, Instant::now());
                         }
@@ -1347,7 +1715,7 @@ async fn run(
                 // re-announce my profile now and then (and soon after new peers connect)
                 if (profile_due || tick_n % 120 == 0) && !connected_peers.is_empty() {
                     if let Some(p) = profiles.get(&local_id) {
-                        let _ = swarm.behaviour_mut().gossipsub.publish(control.clone(), Wire::Profile(p.clone()).encode());
+                        let _ = gp(&mut swarm, &gkeys, control.clone(), Wire::Profile(p.clone()).encode());
                         profile_sent = Some(Instant::now());
                     }
                     profile_due = false;
@@ -1355,7 +1723,7 @@ async fn run(
                 // a newcomer asks the others for their profiles (specialists, codes) — once
                 // gossip has someone on the control topic, else the request would be lost
                 if !asked_profiles && swarm.behaviour().gossipsub.all_peers().any(|(_, ts)| ts.contains(&&control_hash)) {
-                    asked_profiles = swarm.behaviour_mut().gossipsub.publish(control.clone(), Wire::ProfileReq.encode()).is_ok();
+                    asked_profiles = gp(&mut swarm, &gkeys, control.clone(), Wire::ProfileReq.encode()).is_ok();
                 }
                 // History sync: for every room the user opened, ask each newly seen
                 // member of that room once (covers any order of connect/subscribe/open).
@@ -1367,7 +1735,7 @@ async fn run(
                     if members.iter().any(|p| !done.contains(p)) {
                         done.extend(members);
                         let since = store::load_recent(ch, 1).last().map(|e| e.ts_ms).unwrap_or(0);
-                        let _ = swarm.behaviour_mut().gossipsub.publish(topic, Wire::SyncReq { channel: ch.clone(), since_ms: since, nonce: rand::random() }.encode());
+                        let _ = gp(&mut swarm, &gkeys, topic, Wire::SyncReq { channel: ch.clone(), since_ms: since, nonce: rand::random() }.encode());
                     }
                 }
                 update_presence(&friends, &connected_peers, &scores, &mut friend_online, &event_tx);
@@ -1382,7 +1750,7 @@ async fn run(
                 let rec = ScoreRec { peer: local_id.clone(), name: name.clone(), score, ts_ms: now_ms(), reachable: am_reachable, voice: public_room(&voice_room), listed, status: status.clone(), keeper: keeper_on && voice_room.is_none() };
                 // presence goes to the whole network: every 10 s, not 5 (halves the traffic)
                 if tick_n % 2 == 0 {
-                    let _ = swarm.behaviour_mut().gossipsub.publish(control.clone(), Wire::Score(rec).encode());
+                    let _ = gp(&mut swarm, &gkeys, control.clone(), Wire::Score(rec).encode());
                 }
                 recompute_hub(&scores, &mut last_hub, &event_tx);
 
@@ -1428,7 +1796,7 @@ async fn run(
                     others.sort_by(|a, b| b.last_seen_ms.cmp(&a.last_seen_ms));
                     recs.extend(others.into_iter().take(24));
                     if recs.len() > 0 {
-                        let _ = swarm.behaviour_mut().gossipsub.publish(control.clone(), Wire::Peers(recs).encode());
+                        let _ = gp(&mut swarm, &gkeys, control.clone(), Wire::Peers(recs).encode());
                     }
                     store::save_peers(&book.to_recs());
 
@@ -1442,6 +1810,22 @@ async fn run(
                                     let qid = swarm.behaviour_mut().kad.get_closest_peers(pid);
                                     pending_lookups.insert(qid, pid);
                                 }
+                            }
+                        }
+                    }
+
+                    // Members of my servers we can't see: connect (a few per round).
+                    let mut n = 0;
+                    'g: for m in memberships.values() {
+                        for p in m.contacts() {
+                            if n >= 12 { break 'g; }
+                            let Some(pid) = parse_peer(&p) else { continue };
+                            if p == local_id || connected_peers.contains(&pid) { continue; }
+                            n += 1;
+                            dial_peer(&mut swarm, pid, book.addrs(&pid));
+                            if !connected_peers.is_empty() && !pending_lookups.values().any(|x| *x == pid) {
+                                let qid = swarm.behaviour_mut().kad.get_closest_peers(pid);
+                                pending_lookups.insert(qid, pid);
                             }
                         }
                     }
@@ -1473,7 +1857,7 @@ async fn run(
                 });
                 for (h, ch) in ask {
                     let topic = topic_for(&local_id, &ch);
-                    let _ = swarm.behaviour_mut().gossipsub.publish(topic, Wire::BlobReq { hash: h, nonce: rand::random() }.encode());
+                    let _ = gp(&mut swarm, &gkeys, topic, Wire::BlobReq { hash: h, nonce: rand::random() }.encode());
                 }
                 if tick_n % 12 == 0 && !connected_peers.is_empty() {
                     let _ = swarm.behaviour_mut().kad.bootstrap();
@@ -1559,7 +1943,7 @@ async fn run(
                             reports.save();
                             emit(&event_tx, UiEvent::Report(r.clone()));
                         }
-                        let _ = swarm.behaviour_mut().gossipsub.publish(control.clone(), Wire::Report(r).encode());
+                        let _ = gp(&mut swarm, &gkeys, control.clone(), Wire::Report(r).encode());
                     }
                     Bg::Verified(hash, ok) => {
                         for a in transfers.on_verified(&hash, ok) {
@@ -1573,6 +1957,42 @@ async fn run(
             }
 
             _ = files_tick.tick() => {
+                if let (Some(s), Some(room)) = (&sharer, &share_room) {
+                    if share_said.elapsed() >= Duration::from_secs(2) {
+                        share_said = Instant::now();
+                        let (w, h) = *s.size.lock().unwrap();
+                        let vt = IdentTopic::new(voice_topic_for(&local_id, room));
+                        let _ = gp(&mut swarm, &gkeys, vt, Wire::ScreenOn { peer: local_id.clone(), name: name.clone(), w, h, ts: now_ms() }.encode());
+                    }
+                }
+                let before = shares.len();
+                shares.retain(|_, (_, t)| t.elapsed() < Duration::from_secs(7));
+                if shares.len() != before {
+                    emit(&event_tx, UiEvent::ScreenShares(shares.iter().map(|(p, (n, _))| (p.clone(), n.clone())).collect()));
+                }
+                // nothing arrives (no path to the sharer): ask the room to carry it
+                if let (Some((peer, _, _, _, _)), Some(room)) = (&watching, &voice_room) {
+                    if watch_fed.elapsed() >= Duration::from_millis(2500) && relay_asked.elapsed() >= Duration::from_secs(4) {
+                        relay_asked = Instant::now();
+                        let vt = IdentTopic::new(voice_topic_for(&local_id, room));
+                        let _ = gp(&mut swarm, &gkeys, vt, Wire::ScreenRelay { sharer: peer.clone(), viewer: local_id.clone(), ts: now_ms() }.encode());
+                    }
+                }
+                let watched = watching.as_ref().map(|w| w.1.to_string());
+                carrying.retain(|t, until| {
+                    let keep = *until > Instant::now();
+                    if !keep && watched.as_deref() != Some(t.as_str()) {
+                        let _ = swarm.behaviour_mut().gossipsub.unsubscribe(&IdentTopic::new(t.clone()));
+                    }
+                    keep
+                });
+                // watching but no full picture yet: ask (the sharer may have just been told)
+                if let Some((peer, t, _, got, at)) = watching.as_mut() {
+                    if !*got && at.elapsed() >= Duration::from_millis(1000) {
+                        *at = Instant::now();
+                        let _ = gp(&mut swarm, &gkeys, t.clone(), Wire::ScreenKeyReq { to: peer.clone(), ts: now_ms() }.encode());
+                    }
+                }
                 if !seeding_announced && !connected_peers.is_empty() {
                     seeding_announced = true;
                     for h in transfers.seeding() {
@@ -1620,7 +2040,7 @@ async fn run(
                         }
                         crate::transfer::Action::Verify(h, path) => spawn_verify(bg_tx.clone(), h, path),
                         crate::transfer::Action::AskRoom(h, ch) => {
-                            let _ = swarm.behaviour_mut().gossipsub.publish(topic_for(&local_id, &ch), Wire::FileWant { hash: h, nonce: rand::random() }.encode());
+                            let _ = gp(&mut swarm, &gkeys, topic_for(&local_id, &ch), Wire::FileWant { hash: h, nonce: rand::random() }.encode());
                         }
                         crate::transfer::Action::Request(..) => {}
                     }
@@ -1961,22 +2381,69 @@ async fn run(
 
                     // ---- gossip ----
                     SwarmEvent::Behaviour(CyberBehaviourEvent::Gossipsub(gossipsub::Event::Subscribed { peer_id, topic })) => {
+                        // Someone joined one of my servers' meta room: say hello, so both of
+                        // us see each other at once (not after the minute-long beat).
+                        if std::env::var_os("CYBERCORD_DEBUG_GUILD").is_some() {
+                            eprintln!("subscribed {peer_id} {topic}");
+                        }
+                        if let Some((gid, _)) = gkeys.get(&topic).cloned() {
+                            let key = (gid.clone(), peer_id.to_base58());
+                            if topic == IdentTopic::new(format!("cc/g/{gid}")).hash() && greeted.get(&key).map(|t| t.elapsed().as_secs() >= 5).unwrap_or(true) {
+                                greeted.insert(key, Instant::now());
+                                if let Some(m) = memberships.get(&gid) {
+                                    hello_sent.insert(gid.clone(), Instant::now());
+                                    let h = crate::guild::Hello { peer: local_id.clone(), name: name.clone(), voice: voice_room.as_ref().filter(|r| r.guild == gid).map(|r| r.channel.clone()), ts_ms: now_ms() };
+                                    let _ = gp(&mut swarm, &gkeys, IdentTopic::new(format!("cc/g/{gid}")), Wire::GuildHello { hello: h, rev: m.guild.rev }.encode());
+                                }
+                            }
+                        }
                         // A friend just joined our shared DM room: ask them for anything we
                         // missed while one of us was offline (now the request can reach them).
                         if let Some(ch) = topic_of_hash.get(&topic).cloned() {
                             if ch.is_dm() && ch.channel == peer_id.to_base58() {
                                 let since = store::load_recent(&ch, 1).last().map(|e| e.ts_ms).unwrap_or(0);
                                 let t = IdentTopic::new(dm_topic(&local_id, &ch.channel));
-                                let _ = swarm.behaviour_mut().gossipsub.publish(t, Wire::SyncReq { channel: ch, since_ms: since, nonce: rand::random() }.encode());
+                                let _ = gp(&mut swarm, &gkeys, t, Wire::SyncReq { channel: ch, since_ms: since, nonce: rand::random() }.encode());
                             } else if !ch.is_dm() && opened.contains(&ch) {
                                 let since = store::load_recent(&ch, 1).last().map(|e| e.ts_ms).unwrap_or(0);
-                                let _ = swarm.behaviour_mut().gossipsub.publish(IdentTopic::new(ch.topic()), Wire::SyncReq { channel: ch, since_ms: since, nonce: rand::random() }.encode());
+                                let _ = gp(&mut swarm, &gkeys, IdentTopic::new(ch.topic()), Wire::SyncReq { channel: ch, since_ms: since, nonce: rand::random() }.encode());
                             }
                         }
                     }
                     SwarmEvent::Behaviour(CyberBehaviourEvent::Gossipsub(gossipsub::Event::Message { message, .. })) => {
                         let Some(mut wire) = Wire::decode(&message.data) else { continue };
-                        let th = message.topic.clone();
+                        let mut th = message.topic.clone();
+                        if let Wire::Enc { g, n, c } = &wire {
+                            // a user-made server: only with its key, and only on its topics
+                            // (or on the common mail route, when members can't see each other)
+                            let via_post = th == post_hash;
+                            let key = if via_post {
+                                memberships.get(g).and_then(|m| m.key_bytes())
+                            } else {
+                                gkeys.get(&th).filter(|(tg, _)| tg == g).map(|(_, k)| *k)
+                            };
+                            let inner = key.and_then(|k| crate::guild::open(&k, n, c)).and_then(|b| Wire::decode(&b));
+                            match inner {
+                                Some(w) if !matches!(w, Wire::Enc { .. }) => {
+                                    if via_post {
+                                        let real = match &w {
+                                            Wire::Chat(ev) | Wire::History { ev, .. } => Some(IdentTopic::new(ev.channel.topic()).hash()),
+                                            Wire::SyncReq { channel, .. } => Some(IdentTopic::new(channel.topic()).hash()),
+                                            Wire::GuildHello { .. } | Wire::GuildMeta(_) => Some(IdentTopic::new(format!("cc/g/{g}")).hash()),
+                                            _ => None,
+                                        };
+                                        match real.filter(|t| gkeys.get(t).map(|(tg, _)| tg == g).unwrap_or(false)) {
+                                            Some(t) => th = t,
+                                            None => continue,
+                                        }
+                                    }
+                                    wire = w
+                                }
+                                _ => continue,
+                            }
+                        } else if gkeys.contains_key(&th) {
+                            continue; // plain text on a server topic: not from a member
+                        }
                         if let Wire::Sealed(s) = &wire {
                             // a sealed DM: only for me, and the inner author must be the sender
                             match open_sealed(&e2e, &local_id, s) {
@@ -1987,7 +2454,7 @@ async fn run(
                         match wire {
                             Wire::Chat(mut ev) | Wire::History { mut ev, .. } => {
                                 if let Some(local) = topic_of_hash.get(&th) {
-                                    if local.is_dm() {
+                                    if local.is_dm() || crate::guild::is_guild(&local.guild) {
                                         ev.channel = local.clone();
                                     }
                                 }
@@ -2014,10 +2481,10 @@ async fn run(
                                     }
                                 }
                             }
-                            Wire::KeysReq { to } => {
+                            Wire::KeysReq { to, .. } => {
                                 if th == post_hash && to == local_id && keys_answered.map(|t| t.elapsed().as_secs() >= 20).unwrap_or(true) {
                                     keys_answered = Some(Instant::now());
-                                    let _ = swarm.behaviour_mut().gossipsub.publish(post.clone(), Wire::Keys(my_keys.clone()).encode());
+                                    let _ = gp(&mut swarm, &gkeys, post.clone(), Wire::Keys(my_keys.clone()).encode());
                                 }
                             }
                             Wire::Keys(b) => {
@@ -2056,7 +2523,7 @@ async fn run(
                                     }
                                 }
                                 if let Some(k) = message_author(&message) {
-                                    let _ = swarm.behaviour_mut().gossipsub.publish(IdentTopic::new(format!("cc/mail/{k}")), Wire::MailAck { ids }.encode());
+                                    let _ = gp(&mut swarm, &gkeys, IdentTopic::new(format!("cc/mail/{k}")), Wire::MailAck { ids }.encode());
                                 }
                             }
                             Wire::MailAck { ids } if th == my_mail_hash => {
@@ -2083,7 +2550,7 @@ async fn run(
                                     for ev in store::load_since(&local, since_ms, SYNC_REPLY_CAP).into_iter().filter(|e| !restricted.contains(&e.from)) {
                                         let topic = IdentTopic::new(message.topic.as_str());
                                         let (bytes, _) = chat_payload(&ev, &local_id, &bundles, Some(nonce));
-                                        let _ = swarm.behaviour_mut().gossipsub.publish(topic, bytes);
+                                        let _ = gp(&mut swarm, &gkeys, topic, bytes);
                                     }
                                 }
                             }
@@ -2102,6 +2569,48 @@ async fn run(
                                 }
                             }
                             Wire::ProfileReq => {}
+                            Wire::Enc { .. } => {}
+                            Wire::GuildMeta(g) => {
+                                let ok = memberships.get(&g.id).map(|m| g.verify() && g.owner == m.guild.owner && g.rev > m.guild.rev).unwrap_or(false);
+                                if ok {
+                                    let mut m = memberships[&g.id].clone();
+                                    m.guild = g;
+                                    join_guild!(m);
+                                }
+                            }
+                            Wire::GuildHello { hello, rev } => {
+                                let Some((gid, _)) = gkeys.get(&th).cloned() else { continue };
+                                if message_author(&message).as_deref() != Some(hello.peer.as_str()) || hello.peer == local_id {
+                                    continue;
+                                }
+                                let newcomer = rosters.get(&gid).map(|r| !r.contains_key(&hello.peer)).unwrap_or(true);
+                                let who = hello.peer.clone();
+                                if let Some(m) = memberships.get_mut(&gid) {
+                                    if m.meet(&hello.peer) {
+                                        crate::guild::save(&memberships.values().cloned().collect::<Vec<_>>());
+                                    }
+                                }
+                                rosters.entry(gid.clone()).or_default().insert(hello.peer.clone(), hello);
+                                emit(&event_tx, UiEvent::GuildRoster { id: gid.clone(), members: rosters[&gid].values().cloned().collect() });
+                                if std::env::var_os("CYBERCORD_DEBUG_GUILD").is_some() {
+                                    eprintln!("guild {gid}: hello, roster {}", rosters[&gid].len());
+                                }
+                                let my_rev = memberships.get(&gid).map(|m| m.guild.rev).unwrap_or(0);
+                                // they have an older description: pass on the owner's newer one
+                                if rev < my_rev {
+                                    if let Some(m) = memberships.get(&gid) {
+                                        let _ = gp(&mut swarm, &gkeys, IdentTopic::new(format!("cc/g/{gid}")), Wire::GuildMeta(m.guild.clone()).encode());
+                                    }
+                                }
+                                // a newcomer: answer with my hello (once per member every few seconds)
+                                let key = (gid.clone(), who);
+                                if newcomer && greeted.get(&key).map(|t| t.elapsed().as_secs() >= 5).unwrap_or(true) {
+                                    greeted.insert(key, Instant::now());
+                                    hello_sent.insert(gid.clone(), Instant::now());
+                                    let h = crate::guild::Hello { peer: local_id.clone(), name: name.clone(), voice: voice_room.as_ref().filter(|r| r.guild == gid).map(|r| r.channel.clone()), ts_ms: now_ms() };
+                                    let _ = gp(&mut swarm, &gkeys, IdentTopic::new(format!("cc/g/{gid}")), Wire::GuildHello { hello: h, rev: my_rev }.encode());
+                                }
+                            }
                             Wire::Report(r) if th == control_hash => {
                                 if reports.add(r.clone()) {
                                     reports.save();
@@ -2220,8 +2729,70 @@ async fn run(
                                     }
                                     if let Some(bytes) = store::load_blob(&hash) {
                                         let topic = IdentTopic::new(message.topic.as_str());
-                                        publish_blob(&mut swarm, &topic, &hash, &bytes);
+                                        publish_blob(&mut swarm, &gkeys, &topic, &hash, &bytes);
                                         last_served.insert(hash, Instant::now());
+                                    }
+                                }
+                            }
+                            Wire::ScreenOn { peer, name: who, .. } => {
+                                let room_t = voice_room.as_ref().map(|r| IdentTopic::new(voice_topic_for(&local_id, r)).hash());
+                                if message_author(&message).as_deref() == Some(peer.as_str()) && room_t.as_ref() == Some(&th) && peer != local_id {
+                                    let new = !shares.contains_key(&peer);
+                                    shares.insert(peer, (who, Instant::now()));
+                                    if new {
+                                        emit(&event_tx, UiEvent::ScreenShares(shares.iter().map(|(p, (n, _))| (p.clone(), n.clone())).collect()));
+                                    }
+                                }
+                            }
+                            Wire::ScreenOff { peer, .. } => {
+                                if message_author(&message).as_deref() == Some(peer.as_str()) && shares.remove(&peer).is_some() {
+                                    emit(&event_tx, UiEvent::ScreenShares(shares.iter().map(|(p, (n, _))| (p.clone(), n.clone())).collect()));
+                                }
+                            }
+                            Wire::ScreenFrame { seq, key, w, h, data } => {
+                                if let Some((peer, t, last, got, _)) = watching.as_mut() {
+                                    if t.hash() == th && message_author(&message).as_deref() == Some(peer.as_str()) {
+                                        if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data.as_bytes()) {
+                                            watch_fed = Instant::now();
+                                            let gap = last.map(|l| seq != l.wrapping_add(1)).unwrap_or(true);
+                                            *last = Some(seq);
+                                            if key {
+                                                *got = true;
+                                            }
+                                            emit(&event_tx, UiEvent::ScreenFrame { peer: peer.clone(), key, gap, w, h, data: bytes });
+                                        }
+                                    }
+                                }
+                            }
+                            Wire::Typing { name: who, .. } => {
+                                let author = message_author(&message).unwrap_or_default();
+                                if let Some(ch) = topic_of_hash.get(&th).cloned() {
+                                    let ok = author != local_id && (!ch.is_dm() || ch.channel == author);
+                                    if ok {
+                                        emit(&event_tx, UiEvent::Typing { channel: ch, name: who });
+                                    }
+                                }
+                            }
+                            Wire::ScreenRelay { sharer: s, viewer, .. } => {
+                                let room = voice_room.clone();
+                                let in_room = room.as_ref().map(|r| IdentTopic::new(voice_topic_for(&local_id, r)).hash() == th).unwrap_or(false);
+                                let both = parse_peer(&s).map(|p| connected_peers.contains(&p)).unwrap_or(false) && parse_peer(&viewer).map(|p| connected_peers.contains(&p)).unwrap_or(false);
+                                if in_room && both && message_author(&message).as_deref() == Some(viewer.as_str()) && s != local_id && viewer != local_id {
+                                    let t = screen_topic_for(&local_id, room.as_ref().unwrap(), &s);
+                                    if !carrying.contains_key(&t) {
+                                        let _ = swarm.behaviour_mut().gossipsub.subscribe(&IdentTopic::new(t.clone()));
+                                    }
+                                    carrying.insert(t, Instant::now() + Duration::from_secs(30));
+                                }
+                            }
+                            Wire::ScreenKeyReq { to, .. } => {
+                                if to == local_id && sharer.is_some() && key_forced.elapsed() >= Duration::from_millis(500) {
+                                    let mine = share_room.as_ref().map(|r| IdentTopic::new(screen_topic_for(&local_id, r, &local_id)).hash());
+                                    if mine.as_ref() == Some(&th) {
+                                        key_forced = Instant::now();
+                                        if let Some(s) = &sharer {
+                                            s.force_key();
+                                        }
                                     }
                                 }
                             }
@@ -2257,6 +2828,10 @@ async fn run(
     Ok(())
 }
 
+fn short_id(p: &str) -> String {
+    p.chars().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect()
+}
+
 fn message_author(message: &gossipsub::Message) -> Option<String> {
     message.source.map(|p| p.to_base58())
 }
@@ -2286,7 +2861,13 @@ pub const HISTORY_ON_OPEN_PUB: usize = HISTORY_ON_OPEN;
 
 /// "guild/channel" for a public voice room; private calls are not announced.
 fn public_room(room: &Option<ChannelId>) -> Option<String> {
-    room.as_ref().filter(|c| !c.is_dm()).map(|c| format!("{}/{}", c.guild, c.channel))
+    // private calls and user-made servers are not announced to everyone
+    room.as_ref().filter(|c| !c.is_dm() && !crate::guild::is_guild(&c.guild)).map(|c| format!("{}/{}", c.guild, c.channel))
+}
+
+/// Gossip topic of one person's screen in a voice room.
+fn screen_topic_for(local_id: &str, room: &ChannelId, sharer: &str) -> String {
+    format!("cc/screen/{}/{}", voice_topic_for(local_id, room).trim_start_matches("cc/voice/"), sharer)
 }
 
 fn voice_topic_for(local_id: &str, ch: &ChannelId) -> String {

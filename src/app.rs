@@ -278,6 +278,48 @@ pub struct CyberApp {
     show_downloads: bool,
     /// open in-app document ("Words matter" etc.) and when the last hint toast was shown
     doc_open: Option<Doc>,
+    /// Answering a message: (room, message id, author, preview).
+    reply_to: Option<(ChannelId, String, String, String)>,
+    /// Message whose reaction picker is open.
+    react_pick: Option<String>,
+    /// Search in the open chat (Ctrl+F).
+    chat_search: Option<String>,
+    /// Quick switcher (Ctrl+K): query, highlighted row.
+    switcher: Option<(String, usize)>,
+    /// Unsent text per room; the room the composer currently belongs to.
+    drafts: HashMap<ChannelId, String>,
+    draft_ch: Option<ChannelId>,
+    /// Read up to (time) per room — for unread counts.
+    last_read: HashMap<ChannelId, u64>,
+    /// Who is typing where (name → when heard).
+    typing: HashMap<ChannelId, HashMap<String, Instant>>,
+    typing_sent: Instant,
+    typing_len: usize,
+    /// Volume window for one person: (peer, name).
+    vol_pick: Option<(String, String)>,
+    /// Who shows a screen in my voice room: (peer, name).
+    screen_shares: Vec<(String, String)>,
+    sharing: bool,
+    share_wait: bool,
+    watch: Option<Watch>,
+    /// Scam check per message version ("id:rev").
+    scam_cache: HashMap<String, Option<cybercord_node::scam::Verdict>>,
+    /// A suspicious link the user clicked: (url, what's wrong).
+    link_confirm: Option<(String, cybercord_node::scam::LinkInfo)>,
+    /// About to send a code / seed phrase / card: (text, warning key).
+    secret_confirm: Option<(String, &'static str)>,
+    secret_ok: bool,
+    /// User-made servers I'm in, the one open, its channel, who's there.
+    guilds: Vec<cybercord_node::guild::Membership>,
+    sel_guild: Option<String>,
+    guild_ch: HashMap<String, String>,
+    guild_rosters: HashMap<String, Vec<cybercord_node::guild::Hello>>,
+    /// "X added you" banners (server id → who).
+    guild_notice: HashMap<String, String>,
+    new_guild: Option<NewGuild>,
+    guild_settings: Option<GuildEdit>,
+    inv_q: String,
+    inv_res: Vec<cybercord_node::types::UserCard>,
     /// Closing tried to minimize: check that it worked (else quit).
     close_check: Option<Instant>,
     /// How many of the latest messages each chat draws.
@@ -481,6 +523,34 @@ impl CyberApp {
             transfers: Vec::new(),
             show_downloads: false,
             doc_open: None,
+            reply_to: None,
+            react_pick: None,
+            chat_search: None,
+            switcher: None,
+            drafts: HashMap::new(),
+            draft_ch: None,
+            last_read: HashMap::new(),
+            typing: HashMap::new(),
+            typing_sent: Instant::now(),
+            typing_len: 0,
+            vol_pick: None,
+            screen_shares: Vec::new(),
+            sharing: false,
+            share_wait: false,
+            watch: None,
+            scam_cache: HashMap::new(),
+            link_confirm: None,
+            secret_confirm: None,
+            secret_ok: false,
+            guilds: Vec::new(),
+            sel_guild: None,
+            guild_ch: HashMap::new(),
+            guild_rosters: HashMap::new(),
+            guild_notice: HashMap::new(),
+            new_guild: None,
+            guild_settings: None,
+            inv_q: String::new(),
+            inv_res: Vec::new(),
             close_check: None,
             show_limit: HashMap::new(),
             outbox: HashSet::new(),
@@ -678,8 +748,36 @@ impl CyberApp {
         if self.show_subs && !self.sub_sel.0.is_empty() {
             return ChannelId::new(cybercord_node::city::guild(&self.sub_sel.0), self.sub_sel.1.clone());
         }
+        if let Some(g) = self.sel_guild.as_ref().and_then(|id| self.guilds.iter().find(|m| &m.guild.id == id)) {
+            let ch = self.guild_ch.get(&g.guild.id).filter(|c| g.guild.text.contains(c)).cloned().unwrap_or_else(|| g.guild.text[0].clone());
+            return ChannelId::new(g.guild.id.clone(), ch);
+        }
         let s = &SERVERS[self.sel_server];
         ChannelId::new(s.slug, s.channels[self.sel_channel])
+    }
+
+    fn guild(&self, id: &str) -> Option<&cybercord_node::guild::Membership> {
+        self.guilds.iter().find(|m| m.guild.id == id)
+    }
+
+    fn open_guild(&mut self, id: &str) {
+        self.sel_guild = Some(id.to_string());
+        self.show_home = false;
+        self.show_friends = false;
+        self.show_map = false;
+        self.show_city = false;
+        self.show_papers = false;
+        self.show_subs = false;
+        self.show_downloads = false;
+    }
+
+    fn open_guild_settings(&mut self, id: &str, tab: u8) {
+        if let Some(m) = self.guild(id) {
+            let g = &m.guild;
+            self.guild_settings = Some(GuildEdit { id: id.to_string(), tab, name: g.name.clone(), icon: g.icon.clone(), color: g.color, text: g.text.join("\n"), voice: g.voice.join("\n"), confirm_leave: false });
+            self.inv_q.clear();
+            self.inv_res.clear();
+        }
     }
 
     fn anchor(&mut self, key: &'static str, rect: Rect) {
@@ -731,6 +829,67 @@ impl CyberApp {
                 UiEvent::Outbox(ids) => {
                     self.outbox = ids.into_iter().collect();
                 }
+                UiEvent::Guilds(mut list) => {
+                    list.sort_by_key(|m| m.joined_ms);
+                    if let Some(g) = &self.sel_guild {
+                        if !list.iter().any(|m| &m.guild.id == g) {
+                            self.sel_guild = None;
+                        }
+                    }
+                    self.guilds = list;
+                }
+                UiEvent::GuildCreated(id) => {
+                    self.open_guild(&id);
+                    let m = self.t("srv_created").to_string();
+                    self.toast(m);
+                    // open the invite tab right away: a server is for people
+                    self.open_guild_settings(&id, 0);
+                }
+                UiEvent::GuildJoined { id, name, by } => {
+                    self.guild_notice.insert(id, by.clone());
+                    let m = self.t("srv_joined_toast").replace("{by}", &by).replace("{name}", &name);
+                    self.toast(m);
+                    self.play_sfx(crate::sounds::Sfx::PeerJoin);
+                }
+                UiEvent::Typing { channel, name } => {
+                    self.typing.entry(channel).or_default().insert(name, Instant::now());
+                }
+                UiEvent::ScreenShares(list) => {
+                    for (p, n) in &list {
+                        if !self.screen_shares.iter().any(|(q, _)| q == p) {
+                            let m = self.t("share_started_toast").replace("{name}", n);
+                            self.toast(m);
+                            self.play_sfx(crate::sounds::Sfx::PeerJoin);
+                        }
+                    }
+                    if let Some(w) = &self.watch {
+                        if !list.iter().any(|(p, _)| p == &w.peer) {
+                            let m = self.t("share_ended").replace("{name}", &w.name);
+                            self.toast(m);
+                            self.watch = None;
+                            let _ = self.handle.cmd_tx.send(Cmd::StopWatch);
+                        }
+                    }
+                    self.screen_shares = list;
+                }
+                UiEvent::Sharing { on, error } => {
+                    self.sharing = on;
+                    self.share_wait = false;
+                    if let Some(e) = error {
+                        let m = format!("{} {e}", self.t("share_failed"));
+                        self.toast(m);
+                    }
+                }
+                UiEvent::ScreenFrame { peer, key, gap, data, .. } => {
+                    if let Some(w) = &self.watch {
+                        if w.peer == peer {
+                            w.viewer.push(key, gap, data);
+                        }
+                    }
+                }
+                UiEvent::GuildRoster { id, members } => {
+                    self.guild_rosters.insert(id, members);
+                }
                 UiEvent::Unfriend(peer) => {
                     self.friends.remove(&peer);
                     if self.dm_open.as_deref() == Some(peer.as_str()) {
@@ -752,7 +911,11 @@ impl CyberApp {
                     self.recompute_safety();
                 }
                 UiEvent::Chat(ev) => {
-                    if ev.ts_ms + 15_000 > now_ms() && ev.ts_ms + 3_000 > self.started_ms && ev.from != self.self_id && ev.name != self.self_name && ev.edits.is_none() && !ev.deleted {
+                    // whoever wrote has stopped typing
+                    if let Some(t) = self.typing.get_mut(&ev.channel) {
+                        t.remove(&ev.name);
+                    }
+                    if !crate::chatx::is_hidden(&ev.body) && ev.ts_ms + 15_000 > now_ms() && ev.ts_ms + 3_000 > self.started_ms && ev.from != self.self_id && ev.name != self.self_name && ev.edits.is_none() && !ev.deleted {
                         let mention = self.self_name.chars().count() >= 2 && ev.body.to_lowercase().contains(&self.self_name.to_lowercase());
                         if ev.channel.is_dm() || mention {
                             self.play_sfx(crate::sounds::Sfx::Mention);
@@ -819,6 +982,9 @@ impl CyberApp {
                             self.add_msg = self.t("added").replace("{name}", &name);
                             self.show_add_friend = false;
                         }
+                    }
+                    if query == self.inv_q.trim() && !query.is_empty() {
+                        self.inv_res = users.clone();
                     }
                     if query == self.search_q.trim() {
                         self.search_res = users;
@@ -906,6 +1072,23 @@ impl CyberApp {
             return;
         }
         self.drug_ok = false;
+        if !self.secret_ok {
+            if let Some(why) = cybercord_node::scam::outgoing_secret(&body) {
+                self.secret_confirm = Some((body, why));
+                return;
+            }
+        }
+        self.secret_ok = false;
+        let mut body = body;
+        if let Some(p) = crate::chatx::poll_command(&body) {
+            body = p;
+        }
+        let here = self.active_channel();
+        if let Some((rch, id, _, _)) = self.reply_to.take() {
+            if rch == here {
+                body = crate::chatx::reply_body(&id, &body);
+            }
+        }
         self.input.clear();
         self.words_check(&body);
         let ch = self.active_channel();
@@ -915,6 +1098,138 @@ impl CyberApp {
         } else {
             let _ = self.handle.cmd_tx.send(Cmd::SendChat { channel: ch, body });
         }
+    }
+
+    /// The coloured picture of one emoji (None if it isn't one we draw).
+    fn emoji_tex(&mut self, ctx: &egui::Context, e: &str) -> Option<egui::TextureId> {
+        match emoji::segment(e).as_slice() {
+            [Seg::Emoji(i)] => Some(self.emoji.tex(ctx, *i)),
+            _ => None,
+        }
+    }
+
+    /// "↩ Name: text" above an answer.
+    fn reply_quote(&mut self, ui: &mut egui::Ui, ch: &ChannelId, target: &str) {
+        let found = self.views.get(ch).and_then(|v| v.msgs.iter().find(|m| m.id == target).map(|m| (m.name.clone(), cybercord_node::history::resolve(m, &v.edits).body)));
+        let (name, text) = match found {
+            Some((n, b)) => (n, crate::chatx::snippet(&b, 90)),
+            None => (String::new(), self.t("reply_missing").to_string()),
+        };
+        let c = th();
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(3.0, 16.0), egui::Sense::hover());
+            ui.painter().rect_filled(r, Rounding::same(1.5), c.accent.gamma_multiply(0.7));
+            if !name.is_empty() {
+                ui.label(RichText::new(format!("↩ {name}")).color(c.accent).small().b());
+            }
+            ui.add(egui::Label::new(RichText::new(text).color(c.ink2).small()).truncate());
+        });
+    }
+
+    /// Reactions under a message: "👍 3"; click to add / take back mine.
+    fn reaction_chips(&mut self, ui: &mut egui::Ui, ch: &ChannelId, id: &str, list: &[(String, Vec<(String, String)>)], me: &str) {
+        let c = th();
+        let mut send: Option<String> = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for (emoji, people) in list {
+                let mine = people.iter().any(|(w, _)| w == me);
+                let tex = self.emoji_tex(ui.ctx(), emoji);
+                let text = RichText::new(match tex { Some(_) => people.len().to_string(), None => format!("{emoji} {}", people.len()) }).size(13.0).color(if mine { c.accent } else { c.ink });
+                let b = match tex {
+                    Some(t) => egui::Button::image_and_text(SizedTexture::new(t, egui::vec2(16.0, 16.0)), text),
+                    None => egui::Button::new(text),
+                };
+                let b = b.fill(if mine { c.accent.gamma_multiply(0.15) } else { c.card }).stroke(Stroke::new(1.0, if mine { c.accent } else { c.line })).rounding(Rounding::same(10.0));
+                let names: Vec<&str> = people.iter().map(|(_, n)| n.as_str()).collect();
+                if ui.add(b).on_hover_text(names.join(", ")).clicked() {
+                    send = Some(crate::chatx::react_body(id, emoji));
+                }
+            }
+        });
+        if let Some(b) = send {
+            self.send_raw(ch, b);
+        }
+    }
+
+    /// A poll: options with bars; click to vote (again to change).
+    #[allow(clippy::too_many_arguments)]
+    fn poll_card(&mut self, ui: &mut egui::Ui, ch: &ChannelId, id: &str, q: &str, opts: &[String], votes: Option<&HashMap<String, usize>>, me: &str) {
+        let c = th();
+        let mut counts = vec![0usize; opts.len()];
+        let mut my = None;
+        if let Some(v) = votes {
+            for (who, n) in v {
+                if *n < opts.len() {
+                    counts[*n] += 1;
+                    if who == me {
+                        my = Some(*n);
+                    }
+                }
+            }
+        }
+        let total: usize = counts.iter().sum();
+        let mut vote: Option<usize> = None;
+        egui::Frame::none().fill(c.card).stroke(Stroke::new(1.0, c.line)).rounding(Rounding::same(12.0)).inner_margin(egui::Margin::same(12.0)).show(ui, |ui| {
+            ui.set_max_width(460.0);
+            ui.label(RichText::new(format!("📊  {q}")).color(c.ink).b().size(15.0));
+            ui.add_space(6.0);
+            for (i, o) in opts.iter().enumerate() {
+                let frac = if total == 0 { 0.0 } else { counts[i] as f32 / total as f32 };
+                let w = ui.available_width().min(436.0);
+                let (r, resp) = ui.allocate_exact_size(egui::vec2(w, 30.0), egui::Sense::click());
+                let p = ui.painter();
+                let chosen = my == Some(i);
+                p.rect_filled(r, Rounding::same(8.0), c.window);
+                p.rect_filled(Rect::from_min_size(r.min, egui::vec2(r.width() * frac, r.height())), Rounding::same(8.0), if chosen { c.accent.gamma_multiply(0.35) } else { c.line.gamma_multiply(0.8) });
+                p.rect_stroke(r, Rounding::same(8.0), Stroke::new(if chosen || resp.hovered() { 1.5 } else { 1.0 }, if chosen { c.accent } else { c.line }));
+                p.text(r.left_center() + egui::vec2(10.0, 0.0), Align2::LEFT_CENTER, format!("{}{o}", if chosen { "✓ " } else { "" }), egui::FontId::proportional(14.0), c.ink);
+                p.text(r.right_center() - egui::vec2(10.0, 0.0), Align2::RIGHT_CENTER, format!("{} · {}%", counts[i], (frac * 100.0).round()), egui::FontId::proportional(12.5), c.ink2);
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !chosen {
+                    vote = Some(i);
+                }
+                ui.add_space(4.0);
+            }
+            ui.label(RichText::new(self.t("poll_total").replace("{n}", &total.to_string())).color(c.ink2).small());
+        });
+        if let Some(n) = vote {
+            self.send_raw(ch, crate::chatx::vote_body(id, n));
+        }
+    }
+
+    /// Send a message as is (reactions, votes): no composer, no checks.
+    fn send_raw(&mut self, ch: &ChannelId, body: String) {
+        if ch.is_dm() {
+            let _ = self.handle.cmd_tx.send(Cmd::SendDm { peer_id: ch.channel.clone(), body });
+        } else {
+            let _ = self.handle.cmd_tx.send(Cmd::SendChat { channel: ch.clone(), body });
+        }
+    }
+
+    /// Unread messages in a room (not mine, not reactions), and whether one mentions me.
+    fn unread(&self, ch: &ChannelId) -> (usize, bool) {
+        let Some(v) = self.views.get(ch) else { return (0, false) };
+        let since = self.last_read.get(ch).copied().unwrap_or(self.started_ms);
+        let mut n = 0;
+        let mut at_me = false;
+        for m in v.msgs.iter().rev() {
+            if m.ts_ms <= since {
+                break;
+            }
+            let mine = if m.from.is_empty() { m.name == self.self_name } else { m.from == self.self_id };
+            if mine || m.edits.is_some() || m.deleted || crate::chatx::is_hidden(&m.body) {
+                continue;
+            }
+            n += 1;
+            at_me |= ch.is_dm() || crate::chatx::mentions(&m.body, &self.self_name);
+        }
+        (n, at_me)
+    }
+
+    /// Unread in all text channels of a user server.
+    fn guild_unread(&self, gid: &str) -> (usize, bool) {
+        let Some(m) = self.guild(gid) else { return (0, false) };
+        m.guild.text.iter().map(|c| self.unread(&ChannelId::new(gid.to_string(), c.clone()))).fold((0, false), |a, b| (a.0 + b.0, a.1 || b.1))
     }
 
     /// Put one of my messages into the composer for editing.
@@ -1461,7 +1776,33 @@ impl CyberApp {
             for s in segs {
                 match s {
                     Seg::Text(t) => {
-                        ui.label(RichText::new(t).color(color).size(size));
+                        let found = cybercord_node::scam::links(&t);
+                        if found.is_empty() {
+                            ui.label(RichText::new(t).color(color).size(size));
+                            continue;
+                        }
+                        // text, link, text, link…
+                        let mut rest: &str = &t;
+                        for l in found {
+                            let Some(at) = rest.find(l.as_str()) else { continue };
+                            if at > 0 {
+                                ui.label(RichText::new(&rest[..at]).color(color).size(size));
+                            }
+                            let info = cybercord_node::scam::check_link(&l);
+                            let col = if info.danger { th().red } else { th().accent };
+                            let r = ui.add(egui::Label::new(RichText::new(&l).color(col).size(size).underline()).sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(if info.reasons.is_empty() { info.host.clone() } else { format!("⚠ {}", info.host) });
+                            if r.clicked() {
+                                if info.reasons.is_empty() {
+                                    open_url(&l);
+                                } else {
+                                    self.link_confirm = Some((l.clone(), info));
+                                }
+                            }
+                            rest = &rest[at + l.len()..];
+                        }
+                        if !rest.is_empty() {
+                            ui.label(RichText::new(rest).color(color).size(size));
+                        }
                     }
                     Seg::Emoji(i) => {
                         let tex = self.emoji.tex(&ctx, i);
@@ -1623,6 +1964,13 @@ impl eframe::App for CyberApp {
             }
         }
         self.call_window(ctx);
+        self.new_guild_window(ctx);
+        self.volume_window(ctx);
+        self.switcher_window(ctx);
+        self.screen_window(ctx);
+        self.link_confirm_window(ctx);
+        self.secret_confirm_window(ctx);
+        self.guild_settings_window(ctx);
         self.invite_window(ctx);
         self.add_friend_window(ctx);
         self.report_window(ctx);
@@ -1753,9 +2101,38 @@ impl CyberApp {
                         let (r, _) = ui.allocate_exact_size(egui::vec2(32.0, 2.0), egui::Sense::hover());
                         ui.painter().rect_filled(r, Rounding::same(1.0), th().line);
                         ui.add_space(8.0);
+                        // my own servers (friends, family, games)
+                        let others_open = self.show_home || self.show_friends || self.show_map || self.show_city || self.show_subs || self.show_papers;
+                        let mut open: Option<String> = None;
+                        for m in &self.guilds {
+                            let g = &m.guild;
+                            let selected = !others_open && self.sel_guild.as_deref() == Some(g.id.as_str());
+                            let unread = self.guild_unread(&g.id).0;
+                            let here = self.guild_rosters.get(&g.id).map(|r| r.len()).unwrap_or(0);
+                            let tip = format!("{} · {}", g.name, self.t("srv_here").replace("{n}", &(here + 1).to_string()));
+                            if guild_tile(ui, &g.icon, g.color, selected, (unread > 0).then_some(unread)).on_hover_text(tip).clicked() {
+                                open = Some(g.id.clone());
+                            }
+                            ui.add_space(8.0);
+                        }
+                        if let Some(id) = open {
+                            self.open_guild(&id);
+                        }
+                        let (r, resp) = ui.allocate_exact_size(egui::vec2(48.0, 48.0), egui::Sense::click());
+                        let k = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.15);
+                        ui.painter().rect_filled(r, Rounding::same(24.0 - 10.0 * k), th().card);
+                        ui.painter().rect_stroke(r, Rounding::same(24.0 - 10.0 * k), Stroke::new(1.5, th().green.gamma_multiply(0.6 + 0.4 * k)));
+                        plus_glyph(ui.painter(), r.center(), 9.0, th().green);
+                        if resp.on_hover_text(self.t("srv_new_tip")).clicked() {
+                            self.new_guild = Some(NewGuild { name: String::new(), icon: 0, color: 0, template: 0 });
+                        }
+                        ui.add_space(8.0);
+                        let (r, _) = ui.allocate_exact_size(egui::vec2(32.0, 2.0), egui::Sense::hover());
+                        ui.painter().rect_filled(r, Rounding::same(1.0), th().line);
+                        ui.add_space(8.0);
                         let top = ui.cursor().min;
                         for (i, s) in SERVERS.iter().enumerate() {
-                            let selected = !self.show_home && !self.show_friends && !self.show_map && !self.show_city && !self.show_subs && !self.show_papers && i == self.sel_server;
+                            let selected = !self.show_home && !self.show_friends && !self.show_map && !self.show_city && !self.show_subs && !self.show_papers && i == self.sel_server && self.sel_guild.is_none();
                             let tex = self.icons.get(ui.ctx(), s.slug, s.icon);
                             let in_voice_here = self.in_voice.as_deref().map(|r| r.starts_with(&format!("{}/", s.slug))).unwrap_or(false);
                             let r = rail_tile(ui, tex, selected, None).on_hover_text(s.name);
@@ -1766,6 +2143,7 @@ impl CyberApp {
                                 ui.painter().image(spk, Rect::from_center_size(c, egui::vec2(11.0, 11.0)), Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0)), th().green);
                             }
                             if r.clicked() {
+                                self.sel_guild = None;
                                 self.sel_server = i;
                                 self.sel_channel = 0;
                                 self.show_home = false;
@@ -1801,6 +2179,12 @@ impl CyberApp {
                     self.city_column(ui);
                     return;
                 }
+                if let Some(gid) = self.sel_guild.clone().filter(|_| !self.show_subs) {
+                    if self.guild(&gid).is_some() {
+                        self.guild_column(ui, &gid);
+                        return;
+                    }
+                }
                 ui.horizontal(|ui| {
                     let tex = self.icons.get(ui.ctx(), server.slug, server.icon);
                     ui.add(egui::Image::new(SizedTexture::new(tex, egui::vec2(28.0, 28.0))));
@@ -1835,7 +2219,10 @@ impl CyberApp {
                     for (i, c) in server.channels.iter().enumerate() {
                         let selected = !self.show_home && !self.show_friends && i == self.sel_channel;
                         let label = self.ch_label(c);
-                        if channel_row(ui, hash, &label, selected, false).on_hover_text(format!("#{c}")).clicked() {
+                        let (un, at_me) = if selected { (0, false) } else { self.unread(&ChannelId::new(server.slug, *c)) };
+                        let row = channel_row(ui, hash, &label, selected, false).on_hover_text(format!("#{c}"));
+                        unread_pill(ui, row.rect, un, at_me);
+                        if row.clicked() {
                             self.sel_channel = i;
                             self.show_home = false;
                         }
@@ -1854,21 +2241,33 @@ impl CyberApp {
                             let _ = self.handle.cmd_tx.send(Cmd::JoinVoice { channel: ChannelId::new(server.slug, *v) });
                         }
                         // who is in this room (from heartbeats) — like Discord's list under a voice channel
-                        let mut people: Vec<(String, bool)> = self
+                        let mut people: Vec<(String, bool, String)> = self
                             .roster
                             .iter()
                             .filter(|(p, (_, r, seen))| r.as_deref() == Some(room.as_str()) && **p != self.self_id && now.saturating_sub(*seen) < 35_000)
-                            .map(|(_, (n, _, _))| (n.clone(), self.talkers.get(n).map(|t| now.saturating_sub(*t) < 900).unwrap_or(false)))
+                            .map(|(p, (n, _, _))| (n.clone(), self.talkers.get(n).map(|t| now.saturating_sub(*t) < 900).unwrap_or(false), p.clone()))
                             .collect();
                         if mine {
-                            people.insert(0, (self.self_name.clone(), self.mic_on && self.talkers.get(&self.self_name).map(|t| now.saturating_sub(*t) < 900).unwrap_or(false)));
+                            people.insert(0, (self.self_name.clone(), self.mic_on && self.talkers.get(&self.self_name).map(|t| now.saturating_sub(*t) < 900).unwrap_or(false), self.self_id.clone()));
                         }
-                        for (name, talking) in people {
+                        for (name, talking, peer) in people {
+                            let live = self.screen_shares.iter().find(|(_, n)| *n == name).cloned();
+                            let me_live = mine && self.sharing && name == self.self_name;
                             ui.horizontal(|ui| {
                                 ui.add_space(26.0);
                                 let initial = name.chars().next().unwrap_or('?').to_uppercase().to_string();
                                 avatar(ui, &initial, 10.0, name_color(&name), if talking { Some(th().green) } else { None });
-                                ui.label(RichText::new(&name).color(th().ink).size(13.5));
+                                let nl = ui.add(egui::Label::new(RichText::new(&name).color(th().ink).size(13.5)).sense(egui::Sense::click()));
+                                if peer != self.self_id && nl.on_hover_text(self.t("vol_tip")).clicked() {
+                                    self.vol_pick = Some((peer.clone(), name.clone()));
+                                }
+                                if me_live {
+                                    live_badge(ui);
+                                } else if let Some((p, n)) = live.filter(|_| mine) {
+                                    if live_badge(ui).on_hover_text(self.t("share_watch")).clicked() {
+                                        self.start_watch(&p, &n);
+                                    }
+                                }
                             });
                         }
                     }
@@ -1876,6 +2275,419 @@ impl CyberApp {
                     self.anchor("voice", Rect::from_min_max(top - egui::vec2(4.0, 4.0), egui::pos2(top.x + ui.available_width() + 4.0, bottom.y + 2.0)));
                 });
             });
+    }
+
+    /// A user server: header with invite and settings, its channels, who is in voice.
+    fn guild_column(&mut self, ui: &mut egui::Ui, gid: &str) {
+        let Some(m) = self.guild(gid).cloned() else { return };
+        let g = &m.guild;
+        let c = th();
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::hover());
+            ui.painter().rect_filled(r, Rounding::same(8.0), Color32::from_rgb(g.color[0], g.color[1], g.color[2]));
+            ui.painter().text(r.center(), Align2::CENTER_CENTER, &g.icon, egui::FontId::proportional(15.0), Color32::WHITE);
+            ui.vertical(|ui| {
+                ui.add(egui::Label::new(RichText::new(&g.name).color(c.ink).b().size(15.5)).truncate());
+                let n = self.guild_rosters.get(gid).map(|r| r.len()).unwrap_or(0);
+                ui.label(RichText::new(self.t("srv_here").replace("{n}", &(n + 1).to_string())).color(c.ink2).small());
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let gear = self.icons.get(ui.ctx(), "gear", SYM_GEAR);
+                if icon_button(ui, gear, c.ink2, c.card, 28.0).on_hover_text(self.t("srv_settings")).clicked() {
+                    self.open_guild_settings(gid, if g.owner == self.self_id { 1 } else { 0 });
+                }
+            });
+        });
+        ui.add_space(4.0);
+        let w = ui.available_width();
+        if ui.add(egui::Button::new(RichText::new(self.t("srv_invite_btn")).color(c.on_accent).b()).fill(c.green).rounding(Rounding::same(8.0)).min_size(egui::vec2(w, 32.0))).clicked() {
+            self.open_guild_settings(gid, 0);
+        }
+        if let Some(by) = self.guild_notice.get(gid).cloned() {
+            ui.add_space(4.0);
+            egui::Frame::none().fill(c.accent.gamma_multiply(0.10)).rounding(Rounding::same(8.0)).inner_margin(egui::Margin::same(8.0)).show(ui, |ui| {
+                ui.add(egui::Label::new(RichText::new(self.t("srv_added_by").replace("{by}", &by)).color(c.ink).small()).wrap());
+                ui.horizontal(|ui| {
+                    if ui.small_button(self.t("srv_stay")).clicked() {
+                        self.guild_notice.remove(gid);
+                    }
+                    if ui.small_button(RichText::new(self.t("srv_leave_short")).color(c.red)).clicked() {
+                        let _ = self.handle.cmd_tx.send(Cmd::LeaveGuild(gid.to_string()));
+                        self.guild_notice.remove(gid);
+                    }
+                });
+            });
+        }
+        ui.add_space(6.0);
+        sep(ui);
+        let cur = self.current_channel();
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            section_label(ui, self.t("text_channels"));
+            let hash = self.icons.get(ui.ctx(), "hash", SYM_HASH);
+            for ch in g.text.iter() {
+                let selected = cur.guild == gid && &cur.channel == ch;
+                let (un, at_me) = if selected { (0, false) } else { self.unread(&ChannelId::new(gid.to_string(), ch.clone())) };
+                let row = channel_row(ui, hash, ch, selected, false);
+                unread_pill(ui, row.rect, un, at_me);
+                if row.clicked() {
+                    self.guild_ch.insert(gid.to_string(), ch.clone());
+                }
+            }
+            ui.add_space(10.0);
+            section_label(ui, self.t("voice_channels"));
+            let spk = self.icons.get(ui.ctx(), "speaker", SYM_SPEAKER);
+            let now = now_ms();
+            for v in g.voice.iter() {
+                let room = format!("{gid}/{v}");
+                let mine = self.in_voice.as_deref() == Some(room.as_str());
+                if channel_row(ui, spk, v, mine, true).on_hover_text(self.t("voice_join_tip")).clicked() && !mine {
+                    let _ = self.handle.cmd_tx.send(Cmd::JoinVoice { channel: ChannelId::new(gid.to_string(), v.clone()) });
+                }
+                let mut people: Vec<(String, bool, String)> = self
+                    .guild_rosters
+                    .get(gid)
+                    .map(|r| r.iter().filter(|h| h.voice.as_deref() == Some(v.as_str())).map(|h| (h.name.clone(), self.talkers.get(&h.name).map(|t| now.saturating_sub(*t) < 900).unwrap_or(false), h.peer.clone())).collect())
+                    .unwrap_or_default();
+                if mine {
+                    people.insert(0, (self.self_name.clone(), self.mic_on && self.talkers.get(&self.self_name).map(|t| now.saturating_sub(*t) < 900).unwrap_or(false), self.self_id.clone()));
+                }
+                for (name, talking, peer) in people {
+                    let live = self.screen_shares.iter().find(|(_, n)| *n == name).cloned();
+                    let me_live = mine && self.sharing && name == self.self_name;
+                    ui.horizontal(|ui| {
+                        ui.add_space(26.0);
+                        let initial = name.chars().next().unwrap_or('?').to_uppercase().to_string();
+                        avatar(ui, &initial, 10.0, name_color(&name), if talking { Some(c.green) } else { None });
+                        let nl = ui.add(egui::Label::new(RichText::new(&name).color(c.ink).size(13.5)).sense(egui::Sense::click()));
+                        if peer != self.self_id && nl.on_hover_text(self.t("vol_tip")).clicked() {
+                            self.vol_pick = Some((peer.clone(), name.clone()));
+                        }
+                        if me_live {
+                            live_badge(ui);
+                        } else if let Some((p, n)) = live.filter(|_| mine) {
+                            if live_badge(ui).on_hover_text(self.t("share_watch")).clicked() {
+                                self.start_watch(&p, &n);
+                            }
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    /// Warning under a message that looks like a scam.
+    fn scam_banner(&mut self, ui: &mut egui::Ui, v: &cybercord_node::scam::Verdict, from: &str, id: &str, ch: &ChannelId) {
+        use cybercord_node::scam::Level;
+        let c = th();
+        let (col, title) = match v.level {
+            Level::Danger => (c.red, self.t("scam_danger")),
+            Level::Caution => (Color32::from_rgb(0xe5, 0xa5, 0x0a), self.t("scam_caution")),
+        };
+        ui.add_space(4.0);
+        egui::Frame::none().fill(col.gamma_multiply(0.10)).stroke(Stroke::new(1.0, col.gamma_multiply(0.7))).rounding(Rounding::same(10.0)).inner_margin(egui::Margin::symmetric(10.0, 8.0)).show(ui, |ui| {
+            ui.set_max_width(560.0);
+            ui.label(RichText::new(format!("⚠  {title}")).color(col).b());
+            for r in v.reasons.iter().take(3) {
+                ui.add(egui::Label::new(RichText::new(format!("•  {}", self.t(r))).color(c.ink).size(13.0)).wrap());
+            }
+            for (host, real) in v.fakes.iter().take(2) {
+                ui.add(egui::Label::new(RichText::new(self.t("scam_fake_link").replace("{host}", host).replace("{real}", real)).color(c.ink).size(13.0).b()).wrap());
+            }
+            ui.add(egui::Label::new(RichText::new(self.t("scam_tip")).color(c.ink2).small()).wrap());
+            ui.horizontal(|ui| {
+                if !from.is_empty() && ui.small_button(self.t("rep_btn")).clicked() {
+                    self.report_draft = Some((from.to_string(), Some(id.to_string()), Some(ch.clone()), Some(cybercord_node::safety::Category::Scam)));
+                }
+                if ch.is_dm() && !from.is_empty() && from != self.self_id && ui.small_button(RichText::new(self.t("dmreq_block")).color(c.red)).clicked() {
+                    let _ = self.handle.cmd_tx.send(Cmd::BlockContact(from.to_string()));
+                }
+            });
+        });
+    }
+
+    /// "This link goes somewhere else" — before opening a suspicious link.
+    fn link_confirm_window(&mut self, ctx: &egui::Context) {
+        let Some((url, info)) = self.link_confirm.clone() else { return };
+        let c = th();
+        let mut open = true;
+        let mut go = false;
+        let mut stay = false;
+        egui::Window::new(RichText::new(self.t("link_check_title")).b()).open(&mut open).collapsible(false).resizable(false).default_width(440.0).anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(ctx, |ui| {
+            ui.label(RichText::new(self.t("link_goes_to")).color(c.ink2).small());
+            ui.label(RichText::new(&info.host).color(if info.danger { c.red } else { c.ink }).size(20.0).b().monospace());
+            if let Some(real) = &info.imitates {
+                ui.add(egui::Label::new(RichText::new(self.t("link_not_real").replace("{real}", real)).color(c.red).b()).wrap());
+            }
+            ui.add_space(4.0);
+            for r in &info.reasons {
+                ui.add(egui::Label::new(RichText::new(format!("•  {}", self.t(r))).color(c.ink)).wrap());
+            }
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(RichText::new(&url).color(c.ink2).small().monospace()).wrap());
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.add(egui::Button::new(RichText::new(self.t("link_stay")).color(c.on_accent).b()).fill(c.green).rounding(Rounding::same(8.0)).min_size(egui::vec2(140.0, 32.0))).clicked() {
+                    stay = true;
+                }
+                if ui.add(egui::Button::new(RichText::new(self.t("link_open_anyway")).color(if info.danger { c.red } else { c.ink })).fill(c.card).rounding(Rounding::same(8.0)).min_size(egui::vec2(140.0, 32.0))).clicked() {
+                    go = true;
+                }
+            });
+        });
+        if go {
+            open_url(&url);
+        }
+        if go || stay || !open {
+            self.link_confirm = None;
+        }
+    }
+
+    /// "You are about to send a code" — the commonest way accounts are stolen.
+    fn secret_confirm_window(&mut self, ctx: &egui::Context) {
+        let Some((body, why)) = self.secret_confirm.clone() else { return };
+        let c = th();
+        let mut open = true;
+        let mut send = false;
+        let mut cancel = false;
+        egui::Window::new(RichText::new(self.t("scam_out_title")).b()).open(&mut open).collapsible(false).resizable(false).default_width(440.0).anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(ctx, |ui| {
+            ui.add(egui::Label::new(RichText::new(self.t(why)).color(c.ink)).wrap());
+            ui.add_space(6.0);
+            ui.add(egui::Label::new(RichText::new(self.t("scam_out_rule")).color(c.ink2).small()).wrap());
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.add(egui::Button::new(RichText::new(self.t("scam_out_cancel")).color(c.on_accent).b()).fill(c.green).rounding(Rounding::same(8.0)).min_size(egui::vec2(150.0, 32.0))).clicked() {
+                    cancel = true;
+                }
+                if ui.add(egui::Button::new(RichText::new(self.t("scam_out_send")).color(c.red)).fill(c.card).rounding(Rounding::same(8.0)).min_size(egui::vec2(150.0, 32.0))).clicked() {
+                    send = true;
+                }
+            });
+        });
+        if send {
+            self.secret_confirm = None;
+            self.secret_ok = true;
+            self.input = body;
+            self.send_current();
+        } else if cancel || !open {
+            self.secret_confirm = None;
+        }
+    }
+
+    /// "Create a server" window.
+    fn new_guild_window(&mut self, ctx: &egui::Context) {
+        let Some(mut f) = self.new_guild.take() else { return };
+        let c = th();
+        let mut open = true;
+        let mut create = false;
+        let templates = [
+            ("srv_tpl_friends", ["srv_ch_general", "srv_ch_memes", "srv_ch_games"], ["srv_v_general", "srv_v_games"]),
+            ("srv_tpl_family", ["srv_ch_general", "srv_ch_photos", "srv_ch_plans"], ["srv_v_family", ""]),
+            ("srv_tpl_game", ["srv_ch_general", "srv_ch_tactics", "srv_ch_clips"], ["srv_v_lobby", "srv_v_team"]),
+        ];
+        egui::Window::new(RichText::new(self.t("srv_new_title")).b()).open(&mut open).collapsible(false).resizable(false).default_width(420.0).anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(ctx, |ui| {
+            ui.colored_label(c.ink2, self.t("srv_new_sub"));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(egui::vec2(56.0, 56.0), egui::Sense::hover());
+                let col = GUILD_COLORS[f.color];
+                ui.painter().rect_filled(r, Rounding::same(16.0), Color32::from_rgb(col[0], col[1], col[2]));
+                ui.painter().text(r.center(), Align2::CENTER_CENTER, GUILD_ICONS[f.icon], egui::FontId::proportional(28.0), Color32::WHITE);
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(self.t("srv_name")).color(c.ink2).small());
+                    ui.add(egui::TextEdit::singleline(&mut f.name).hint_text(self.t("srv_name_hint")).desired_width(300.0));
+                });
+            });
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                for (i, e) in GUILD_ICONS.iter().enumerate() {
+                    if ui.selectable_label(f.icon == i, RichText::new(*e).size(18.0)).clicked() {
+                        f.icon = i;
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                for (i, col) in GUILD_COLORS.iter().enumerate() {
+                    let (r, resp) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::click());
+                    ui.painter().circle_filled(r.center(), 11.0, Color32::from_rgb(col[0], col[1], col[2]));
+                    if f.color == i {
+                        ui.painter().circle_stroke(r.center(), 13.0, Stroke::new(2.0, c.ink));
+                    }
+                    if resp.clicked() {
+                        f.color = i;
+                    }
+                }
+            });
+            ui.add_space(8.0);
+            ui.label(RichText::new(self.t("srv_template")).color(c.ink2).small());
+            for (i, (k, text, voice)) in templates.iter().enumerate() {
+                let chans: Vec<String> = text.iter().map(|t| format!("#{}", self.t(t))).chain(voice.iter().filter(|v| !v.is_empty()).map(|v| format!("🔊 {}", self.t(v)))).collect();
+                if ui.radio(f.template == i, format!("{} — {}", self.t(k), chans.join(" "))).clicked() {
+                    f.template = i;
+                }
+            }
+            ui.add_space(6.0);
+            ui.colored_label(c.ink2, RichText::new(self.t("srv_private_note")).small());
+            ui.add_space(8.0);
+            let ok = !f.name.trim().is_empty();
+            if ui.add_enabled(ok, egui::Button::new(RichText::new(self.t("srv_create")).color(c.on_accent).b()).fill(c.green).rounding(Rounding::same(8.0)).min_size(egui::vec2(140.0, 34.0))).clicked() {
+                create = true;
+            }
+        });
+        if create {
+            let (_, text, voice) = templates[f.template];
+            let _ = self.handle.cmd_tx.send(Cmd::CreateGuild {
+                name: f.name.trim().to_string(),
+                icon: GUILD_ICONS[f.icon].to_string(),
+                color: GUILD_COLORS[f.color],
+                text: text.iter().map(|t| self.t(t).to_string()).collect(),
+                voice: voice.iter().filter(|v| !v.is_empty()).map(|v| self.t(v).to_string()).collect(),
+            });
+        } else if open {
+            self.new_guild = Some(f);
+        }
+    }
+
+    /// Server settings: invite people, channels and look (owner), leave.
+    fn guild_settings_window(&mut self, ctx: &egui::Context) {
+        let Some(mut e) = self.guild_settings.take() else { return };
+        let Some(m) = self.guild(&e.id).cloned() else { return };
+        let owner = m.guild.owner == self.self_id;
+        let c = th();
+        let mut open = true;
+        let mut left = false;
+        egui::Window::new(RichText::new(&m.guild.name).b()).open(&mut open).collapsible(false).resizable(false).default_width(460.0).anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut e.tab, 0, self.t("srv_tab_invite"));
+                if owner {
+                    ui.selectable_value(&mut e.tab, 1, self.t("srv_tab_channels"));
+                    ui.selectable_value(&mut e.tab, 2, self.t("srv_tab_look"));
+                }
+                ui.selectable_value(&mut e.tab, 3, self.t("srv_tab_leave"));
+            });
+            sep(ui);
+            ui.add_space(6.0);
+            match e.tab {
+                0 => {
+                    ui.colored_label(c.ink2, self.t("srv_invite_sub"));
+                    ui.add_space(4.0);
+                    let hint = self.t("srv_invite_hint").to_string();
+                    let resp = ui.add(egui::TextEdit::singleline(&mut self.inv_q).hint_text(hint).desired_width(f32::INFINITY));
+                    if resp.changed() && self.inv_q.trim().chars().count() >= 2 {
+                        self.inv_res.clear();
+                        let _ = self.handle.cmd_tx.send(Cmd::Search(self.inv_q.trim().to_string()));
+                    }
+                    let mut invite: Option<(String, String)> = None;
+                    egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                        if !self.inv_q.trim().is_empty() {
+                            if self.inv_res.is_empty() {
+                                ui.colored_label(c.ink2, RichText::new(self.t("srv_invite_searching")).small());
+                            }
+                            let here: HashSet<String> = self.guild_rosters.get(&e.id).map(|r| r.iter().map(|h| h.peer.clone()).collect()).unwrap_or_default();
+                            for u in self.inv_res.iter().filter(|u| u.peer != self.self_id) {
+                                ui.horizontal(|ui| {
+                                    dot(ui, if u.online { c.green } else { c.line });
+                                    ui.label(RichText::new(&u.name).color(c.ink));
+                                    ui.label(RichText::new(format!("@{}", cybercord_node::types::handle(&u.name, &u.peer))).color(c.ink2).small().monospace());
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if here.contains(&u.peer) || u.peer == m.guild.owner {
+                                            ui.label(RichText::new(self.t("srv_already")).color(c.green_text).small());
+                                        } else if ui.small_button(self.t("srv_invite_one")).clicked() {
+                                            invite = Some((u.peer.clone(), u.name.clone()));
+                                        }
+                                    });
+                                });
+                            }
+                        }
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(self.t("friends")).color(c.ink2).small());
+                        let mut fr: Vec<(String, String)> = self.friends.iter().map(|(p, f)| (p.clone(), f.name.clone())).collect();
+                        fr.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+                        let here: HashSet<String> = self.guild_rosters.get(&e.id).map(|r| r.iter().map(|h| h.peer.clone()).collect()).unwrap_or_default();
+                        for (p, n) in fr {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(&n).color(c.ink));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if here.contains(&p) {
+                                        ui.label(RichText::new(self.t("srv_already")).color(c.green_text).small());
+                                    } else if ui.small_button(self.t("srv_invite_one")).clicked() {
+                                        invite = Some((p.clone(), n.clone()));
+                                    }
+                                });
+                            });
+                        }
+                    });
+                    if let Some((peer, who)) = invite {
+                        let text = self.t("srv_invite_text").replace("{name}", &m.guild.name);
+                        let _ = self.handle.cmd_tx.send(Cmd::InviteToGuild { id: e.id.clone(), peer, text });
+                        let t = self.t("srv_invited").replace("{name}", &who);
+                        self.toast(t);
+                    }
+                }
+                1 => {
+                    ui.label(RichText::new(self.t("text_channels")).color(c.ink2).small());
+                    ui.add(egui::TextEdit::multiline(&mut e.text).desired_rows(4).desired_width(f32::INFINITY));
+                    ui.label(RichText::new(self.t("voice_channels")).color(c.ink2).small());
+                    ui.add(egui::TextEdit::multiline(&mut e.voice).desired_rows(3).desired_width(f32::INFINITY));
+                    ui.colored_label(c.ink2, RichText::new(self.t("srv_channels_hint")).small());
+                    if ui.add(egui::Button::new(RichText::new(self.t("save")).color(c.on_accent).b()).fill(c.accent).rounding(Rounding::same(8.0))).clicked() {
+                        let mut g = m.guild.clone();
+                        g.text = e.text.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+                        g.voice = e.voice.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+                        let _ = self.handle.cmd_tx.send(Cmd::EditGuild(g));
+                        let t = self.t("srv_saved").to_string();
+                        self.toast(t);
+                    }
+                }
+                2 => {
+                    ui.label(RichText::new(self.t("srv_name")).color(c.ink2).small());
+                    ui.add(egui::TextEdit::singleline(&mut e.name).desired_width(f32::INFINITY));
+                    ui.horizontal_wrapped(|ui| {
+                        for ic in GUILD_ICONS {
+                            if ui.selectable_label(e.icon == ic, RichText::new(ic).size(18.0)).clicked() {
+                                e.icon = ic.to_string();
+                            }
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        for col in GUILD_COLORS {
+                            let (r, resp) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::click());
+                            ui.painter().circle_filled(r.center(), 11.0, Color32::from_rgb(col[0], col[1], col[2]));
+                            if e.color == col {
+                                ui.painter().circle_stroke(r.center(), 13.0, Stroke::new(2.0, c.ink));
+                            }
+                            if resp.clicked() {
+                                e.color = col;
+                            }
+                        }
+                    });
+                    if ui.add(egui::Button::new(RichText::new(self.t("save")).color(c.on_accent).b()).fill(c.accent).rounding(Rounding::same(8.0))).clicked() && !e.name.trim().is_empty() {
+                        let mut g = m.guild.clone();
+                        g.name = e.name.trim().to_string();
+                        g.icon = e.icon.clone();
+                        g.color = e.color;
+                        let _ = self.handle.cmd_tx.send(Cmd::EditGuild(g));
+                        let t = self.t("srv_saved").to_string();
+                        self.toast(t);
+                    }
+                }
+                _ => {
+                    ui.colored_label(c.ink2, self.t("srv_leave_sub"));
+                    ui.add_space(6.0);
+                    if !e.confirm_leave {
+                        if ui.add(egui::Button::new(RichText::new(self.t("srv_leave")).color(c.red)).fill(c.card).rounding(Rounding::same(8.0))).clicked() {
+                            e.confirm_leave = true;
+                        }
+                    } else if ui.add(egui::Button::new(RichText::new(self.t("srv_leave_sure")).color(c.on_accent).b()).fill(c.red).rounding(Rounding::same(8.0))).clicked() {
+                        let _ = self.handle.cmd_tx.send(Cmd::LeaveGuild(e.id.clone()));
+                        self.sel_guild = None;
+                        left = true;
+                    }
+                }
+            }
+        });
+        if open && !left {
+            self.guild_settings = Some(e);
+        }
     }
 
     /// "Voice connected" box above the user panel: room, mic toggle, hang up.
@@ -1914,7 +2726,275 @@ impl CyberApp {
                     }
                 });
             });
+            ui.add_space(6.0);
+            let w = ui.available_width();
+            let (label, fill, fg) = if self.sharing {
+                (format!("■  {}", self.t("share_stop")), th().red, th().on_accent)
+            } else if self.share_wait {
+                (format!("…  {}", self.t("share_starting")), th().card, th().ink2)
+            } else {
+                (format!("🖥  {}", self.t("share_start")), th().accent, th().on_accent)
+            };
+            if ui.add_enabled(!self.share_wait, egui::Button::new(RichText::new(label).color(fg).b()).fill(fill).rounding(Rounding::same(8.0)).min_size(egui::vec2(w, 28.0))).on_hover_text(self.t("share_tip")).clicked() {
+                if self.sharing {
+                    let _ = self.handle.cmd_tx.send(Cmd::StopShare);
+                } else {
+                    self.share_wait = true;
+                    let _ = self.handle.cmd_tx.send(Cmd::ShareScreen { quality: self.settings.screen_quality });
+                }
+            }
+            let shares = self.screen_shares.clone();
+            for (peer, name) in shares {
+                ui.horizontal(|ui| {
+                    live_badge(ui);
+                    ui.add(egui::Label::new(RichText::new(&name).color(th().ink).size(13.0)).truncate());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let on = self.watch.as_ref().map(|w| w.peer == peer).unwrap_or(false);
+                        if !on && ui.small_button(self.t("share_watch")).clicked() {
+                            self.start_watch(&peer, &name);
+                        }
+                    });
+                });
+            }
         });
+    }
+
+    /// How loud one person is for me (0…200 %), remembered.
+    fn volume_window(&mut self, ctx: &egui::Context) {
+        let Some((peer, name)) = self.vol_pick.clone() else { return };
+        let mut open = true;
+        let mut v = self.settings.volumes.get(&peer).copied().unwrap_or(1.0) * 100.0;
+        let before = v;
+        egui::Window::new(RichText::new(format!("🔊 {name}")).b()).id(Id::new("vol_win")).open(&mut open).collapsible(false).resizable(false).default_width(300.0).show(ctx, |ui| {
+            ui.label(RichText::new(self.t("vol_h")).color(th().ink2).small());
+            ui.add(egui::Slider::new(&mut v, 0.0..=200.0).suffix(" %").step_by(5.0));
+            ui.horizontal(|ui| {
+                if ui.small_button(self.t("vol_mute")).clicked() {
+                    v = 0.0;
+                }
+                if ui.small_button("100 %").clicked() {
+                    v = 100.0;
+                }
+            });
+        });
+        if (v - before).abs() > 0.1 {
+            let g = v / 100.0;
+            voice::set_gain(&peer, g);
+            if (g - 1.0).abs() < 0.01 {
+                self.settings.volumes.remove(&peer);
+            } else {
+                self.settings.volumes.insert(peer.clone(), g);
+            }
+            store::save_settings(&self.settings);
+        }
+        if !open {
+            self.vol_pick = None;
+        }
+    }
+
+    /// Ctrl+K: jump to any channel, server or person by typing a few letters.
+    fn switcher_window(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::K)) {
+            self.switcher = if self.switcher.is_some() { None } else { Some((String::new(), 0)) };
+        }
+        let Some((mut q, mut sel)) = self.switcher.clone() else { return };
+        // (label, where)
+        enum Go {
+            Builtin(usize, usize),
+            Guild(String, String),
+            Dm(String),
+        }
+        // (label, also searched: the channel's own id, e.g. "scientific-method")
+        let mut items: Vec<(String, String, Go)> = Vec::new();
+        for (si, s) in SERVERS.iter().enumerate() {
+            for (ci, c) in s.channels.iter().enumerate() {
+                items.push((format!("# {} · {}", self.ch_label(c), s.name), format!("{c} {}", s.slug), Go::Builtin(si, ci)));
+            }
+        }
+        for m in &self.guilds {
+            for c in &m.guild.text {
+                items.push((format!("# {c} · {} {}", m.guild.icon, m.guild.name), String::new(), Go::Guild(m.guild.id.clone(), c.clone())));
+            }
+        }
+        for (p, f) in &self.friends {
+            items.push((format!("@ {}", f.name), cybercord_node::types::handle(&f.name, p), Go::Dm(p.clone())));
+        }
+        let ql = q.to_lowercase();
+        let words: Vec<&str> = ql.split_whitespace().collect();
+        let mut hits: Vec<(String, Go)> = items
+            .into_iter()
+            .filter(|(l, extra, _)| {
+                let ll = format!("{} {}", l.to_lowercase(), extra.to_lowercase());
+                words.iter().all(|w| ll.contains(w))
+            })
+            .take(12)
+            .map(|(l, _, g)| (l, g))
+            .collect();
+        let mut go: Option<usize> = None;
+        let mut close = false;
+        let (down, up, enter, esc) = ctx.input(|i| (i.key_pressed(egui::Key::ArrowDown), i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+        if down {
+            sel = (sel + 1).min(hits.len().saturating_sub(1));
+        }
+        if up {
+            sel = sel.saturating_sub(1);
+        }
+        if esc {
+            close = true;
+        }
+        let c = th();
+        egui::Area::new(Id::new("switcher")).order(Order::Foreground).anchor(Align2::CENTER_TOP, egui::vec2(0.0, 90.0)).show(ctx, |ui| {
+            egui::Frame::none().fill(c.window).stroke(Stroke::new(1.0, c.line)).rounding(Rounding::same(14.0)).inner_margin(egui::Margin::same(12.0)).shadow(egui::epaint::Shadow { offset: egui::vec2(0.0, 8.0), blur: 28.0, spread: 0.0, color: Color32::from_black_alpha(90) }).show(ui, |ui| {
+                ui.set_width(460.0);
+                ui.label(RichText::new(self.t("switch_h")).color(c.ink2).small());
+                let r = ui.add(egui::TextEdit::singleline(&mut q).hint_text(self.t("switch_hint")).desired_width(f32::INFINITY).font(egui::FontId::proportional(17.0)));
+                r.request_focus();
+                if r.changed() {
+                    sel = 0;
+                }
+                ui.add_space(6.0);
+                for (i, (label, _)) in hits.iter().enumerate() {
+                    let on = i == sel;
+                    let b = egui::Button::new(RichText::new(label).color(if on { c.on_accent } else { c.ink })).fill(if on { c.accent } else { Color32::TRANSPARENT }).rounding(Rounding::same(8.0)).min_size(egui::vec2(436.0, 28.0));
+                    if ui.add(b).clicked() {
+                        go = Some(i);
+                    }
+                }
+                if hits.is_empty() {
+                    ui.colored_label(c.ink2, self.t("search_none"));
+                }
+            });
+        });
+        if enter && !hits.is_empty() {
+            go = Some(sel.min(hits.len() - 1));
+        }
+        if let Some(i) = go {
+            match hits.swap_remove(i).1 {
+                Go::Builtin(si, ci) => {
+                    self.sel_guild = None;
+                    self.sel_server = si;
+                    self.sel_channel = ci;
+                    self.show_home = false;
+                    self.show_friends = false;
+                    self.show_map = false;
+                    self.show_city = false;
+                    self.show_papers = false;
+                    self.show_subs = false;
+                    self.show_downloads = false;
+                }
+                Go::Guild(g, ch) => {
+                    self.open_guild(&g);
+                    self.guild_ch.insert(g, ch);
+                }
+                Go::Dm(p) => {
+                    self.show_friends = true;
+                    self.show_home = false;
+                    self.show_map = false;
+                    self.show_city = false;
+                    self.show_papers = false;
+                    self.show_subs = false;
+                    self.show_downloads = false;
+                    self.dm_open = Some(p);
+                }
+            }
+            close = true;
+        }
+        self.switcher = if close { None } else { Some((q, sel)) };
+    }
+
+    fn start_watch(&mut self, peer: &str, name: &str) {
+        self.watch = Some(Watch { peer: peer.to_string(), name: name.to_string(), viewer: cybercord_node::screen::Viewer::new(), tex: None, shown: 0, full: false, asked: Instant::now() });
+        let _ = self.handle.cmd_tx.send(Cmd::WatchScreen { peer: peer.to_string() });
+    }
+
+    /// The screen I'm watching: a window, or the whole screen.
+    fn screen_window(&mut self, ctx: &egui::Context) {
+        let Some(wname) = self.watch.as_ref().map(|w| w.name.clone()) else { return };
+        let title = format!("{} — {}", self.t("share_title"), wname);
+        let waiting = self.t("share_waiting").to_string();
+        let (t_full, t_exit, t_close) = (self.t("share_full").to_string(), self.t("share_exit_full").to_string(), self.t("close").to_string());
+        let Some(w) = self.watch.as_mut() else { return };
+        if let Some(p) = w.viewer.latest.lock().unwrap().as_ref() {
+            if p.version != w.shown {
+                let img = egui::ColorImage::from_rgba_unmultiplied([p.w, p.h], &p.rgba);
+                match &mut w.tex {
+                    Some(t) => t.set(img, egui::TextureOptions::LINEAR),
+                    None => w.tex = Some(ctx.load_texture("screen-view", img, egui::TextureOptions::LINEAR)),
+                }
+                w.shown = p.version;
+            }
+        }
+        // the stream is at most 15 pictures a second
+        ctx.request_repaint_after(Duration::from_millis(60));
+        if w.viewer.need_key.load(std::sync::atomic::Ordering::Relaxed) && w.asked.elapsed() > Duration::from_millis(1200) {
+            w.asked = Instant::now();
+            let _ = self.handle.cmd_tx.send(Cmd::AskKeyframe);
+        }
+        let c = th();
+        let tex = w.tex.as_ref().map(|t| (t.id(), t.size_vec2()));
+        let draw = |ui: &mut egui::Ui, avail: egui::Vec2| match tex {
+            Some((id, size)) => {
+                let s = (avail.x / size.x).min(avail.y / size.y);
+                ui.centered_and_justified(|ui| {
+                    ui.add(egui::Image::new(SizedTexture::new(id, size * s)));
+                });
+            }
+            None => {
+                ui.centered_and_justified(|ui| {
+                    ui.label(RichText::new(&waiting).color(c.ink2));
+                });
+            }
+        };
+        let mut close = false;
+        let mut toggle = false;
+        if w.full {
+            let screen = ctx.screen_rect();
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                toggle = true;
+            }
+            egui::Area::new(Id::new("screen_full")).order(Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
+                ui.painter().rect_filled(screen, Rounding::ZERO, Color32::BLACK);
+                ui.allocate_ui_at_rect(screen, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add_space(8.0);
+                        ui.label(RichText::new(&title).color(Color32::WHITE).b());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.add_space(8.0);
+                            if ui.button(&t_close).clicked() {
+                                close = true;
+                            }
+                            if ui.button(&t_exit).clicked() {
+                                toggle = true;
+                            }
+                        });
+                    });
+                    let avail = ui.available_size();
+                    draw(ui, avail);
+                });
+            });
+        } else {
+            let mut open = true;
+            egui::Window::new(RichText::new(&title).b()).id(Id::new("screen_win")).open(&mut open).resizable(true).collapsible(false).default_size(egui::vec2(780.0, 480.0)).show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    live_badge(ui);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button(&t_full).clicked() {
+                            toggle = true;
+                        }
+                    });
+                });
+                let avail = ui.available_size().max(egui::vec2(160.0, 90.0));
+                draw(ui, avail);
+            });
+            close |= !open;
+        }
+        if toggle {
+            w.full = !w.full;
+        }
+        if close {
+            self.watch = None;
+            let _ = self.handle.cmd_tx.send(Cmd::StopWatch);
+        }
     }
 
     fn member_panel(&mut self, ctx: &egui::Context, _ch: &ChannelId) {
@@ -1924,6 +3004,26 @@ impl CyberApp {
             .frame(egui::Frame::none().fill(th().surface).inner_margin(egui::Margin::same(12.0)))
             .show(ctx, |ui| {
                 section_label(ui, self.t("members_h"));
+                if let Some(g) = self.guild(&_ch.guild).cloned() {
+                    let me = format!("{} {}", self.self_name, self.t("you"));
+                    let owner_tag = self.t("srv_owner").to_string();
+                    member_row(ui, &me, (g.guild.owner == self.self_id).then_some(owner_tag.as_str()), true, false, None);
+                    let now = now_ms();
+                    let mut list = self.guild_rosters.get(&g.guild.id).cloned().unwrap_or_default();
+                    list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+                    for h in list {
+                        let talking = self.talkers.get(&h.name).map(|t| now.saturating_sub(*t) < 900).unwrap_or(false);
+                        let spk = self.icons.get(ui.ctx(), "speaker", SYM_SPEAKER);
+                        if member_row(ui, &h.name, (g.guild.owner == h.peer).then_some(owner_tag.as_str()), true, talking, h.voice.is_some().then_some(spk)).clicked() {
+                            self.profile_view = Some(h.peer.clone());
+                        }
+                    }
+                    ui.add_space(8.0);
+                    if ui.add(egui::Button::new(RichText::new(self.t("srv_invite_btn")).color(th().on_accent)).fill(th().green).rounding(Rounding::same(8.0))).clicked() {
+                        self.open_guild_settings(&g.guild.id, 0);
+                    }
+                    return;
+                }
                 let now = now_ms();
                 let me = format!("{} {}", self.self_name, self.t("you"));
                 let my_role = self.role_of(&self.self_id);
@@ -2070,7 +3170,9 @@ impl CyberApp {
                 let dotc = if !on { th().line } else { status_color(&st).unwrap_or(th().green) };
                 dot(ui, dotc);
                 ui.vertical(|ui| {
-                    if ui.selectable_label(selected, RichText::new(&name).color(if on { th().ink } else { th().ink2 })).clicked() {
+                    let (un, _) = if selected { (0, false) } else { self.unread(&ChannelId::dm(peer.clone())) };
+                    let label = if un > 0 { RichText::new(format!("{name}  ({un})")).b() } else { RichText::new(&name) };
+                    if ui.selectable_label(selected, label.color(if on { th().ink } else { th().ink2 })).clicked() {
                         self.dm_open = Some(peer.clone());
                     }
                     if request {
@@ -2298,6 +3400,8 @@ impl CyberApp {
                             }
                         }
                     });
+                } else if let Some(g) = self.guild(&ch.guild) {
+                    ui.colored_label(th().ink2, format!("· {} {}", g.guild.icon, g.guild.name));
                 } else {
                     ui.colored_label(th().ink2, format!("· {}", SERVERS[self.sel_server].name));
                 }
@@ -2330,6 +3434,29 @@ impl CyberApp {
         ui.add_space(4.0);
         sep(ui);
 
+        if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F)) {
+            self.chat_search = if self.chat_search.is_some() { None } else { Some(String::new()) };
+        }
+        if let Some(q) = self.chat_search.as_mut() {
+            let mut close = false;
+            ui.horizontal(|ui| {
+                ui.label("🔍");
+                let hint = i18n::tr_dyn(self.lang, "search_hint");
+                let r = ui.add(egui::TextEdit::singleline(q).hint_text(hint).desired_width(ui.available_width() - 40.0));
+                if r.ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    close = true;
+                }
+                if !r.has_focus() && q.is_empty() {
+                    r.request_focus();
+                }
+                if ui.small_button("✕").clicked() {
+                    close = true;
+                }
+            });
+            if close {
+                self.chat_search = None;
+            }
+        }
         let hints = sem::scan(&self.input);
         // the composer grows with its text (measured last frame), up to ~6 lines
         let mut input_h = 60.0 + (self.composer_rect.height() - self.composer_base).clamp(0.0, 100.0);
@@ -2339,6 +3466,10 @@ impl CyberApp {
         if !hints.is_empty() && self.settings.words_hints {
             input_h += 30.0;
         }
+        if self.reply_to.as_ref().map(|r| r.0 == *ch).unwrap_or(false) {
+            input_h += 26.0;
+        }
+        input_h += 18.0; // "… is typing" line
         if self.math_mode || crate::math::has_math(&self.input) {
             input_h += self.preview_h;
         }
@@ -2349,11 +3480,38 @@ impl CyberApp {
         // the window (and the whole laptop) slow. Older ones load on request.
         let limit = *self.show_limit.entry(ch.clone()).or_insert(SHOW_MSGS);
         let total = self.views.get(ch).map(|v| v.msgs.len()).unwrap_or(0);
+        let search = self.chat_search.as_ref().map(|q| q.trim().to_lowercase()).filter(|q| !q.is_empty());
         let msgs: Vec<(ChatEvent, cybercord_node::history::Resolved)> = self
             .views
             .get(ch)
-            .map(|v| v.msgs[v.msgs.len().saturating_sub(limit)..].iter().map(|m| (m.clone(), cybercord_node::history::resolve(m, &v.edits))).filter(|(_, r)| !r.deleted).collect())
+            .map(|v| {
+                let from = if search.is_some() { 0 } else { v.msgs.len().saturating_sub(limit) };
+                v.msgs[from..]
+                    .iter()
+                    .filter(|m| !crate::chatx::is_hidden(&m.body))
+                    .map(|m| (m.clone(), cybercord_node::history::resolve(m, &v.edits)))
+                    .filter(|(_, r)| !r.deleted)
+                    .filter(|(m, r)| search.as_ref().map(|q| r.body.to_lowercase().contains(q) || m.name.to_lowercase().contains(q)).unwrap_or(true))
+                    .collect()
+            })
             .unwrap_or_default();
+        let (reacts, votes) = self
+            .views
+            .get(ch)
+            .map(|v| {
+                let key = |m: &ChatEvent| if m.from.is_empty() { m.name.clone() } else { m.from.clone() };
+                let rows: Vec<(String, String, String)> = v.msgs.iter().filter(|m| crate::chatx::is_hidden(&m.body)).map(|m| (key(m), m.name.clone(), m.body.clone())).collect();
+                (
+                    crate::chatx::reactions(rows.iter().map(|(a, b, c)| (a.as_str(), b.as_str(), c.as_str()))),
+                    crate::chatx::votes(rows.iter().map(|(a, _, c)| (a.as_str(), c.as_str()))),
+                )
+            })
+            .unwrap_or_default();
+        let me_key = self.self_id.clone();
+        // read now
+        if self.chat_visible() && !self.hidden {
+            self.last_read.insert(ch.clone(), now_ms());
+        }
         let more = total.saturating_sub(limit);
         if self.confirm_delete.as_ref().map(|(_, t)| t.elapsed() > Duration::from_secs(4)).unwrap_or(false) {
             self.confirm_delete = None;
@@ -2364,9 +3522,9 @@ impl CyberApp {
         egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(avail).stick_to_bottom(true).show(ui, |ui| {
             if msgs.is_empty() {
                 ui.add_space(8.0);
-                ui.colored_label(th().ink2, self.t("no_messages"));
+                ui.colored_label(th().ink2, if search.is_some() { self.t("search_none") } else { self.t("no_messages") });
             }
-            if more > 0 {
+            if more > 0 && search.is_none() {
                 ui.vertical_centered(|ui| {
                     if ui.small_button(self.t("show_older").replace("{n}", &more.to_string())).clicked() {
                         *self.show_limit.entry(ch.clone()).or_insert(SHOW_MSGS) += SHOW_MSGS;
@@ -2434,6 +3592,13 @@ impl CyberApp {
                             if icon_button_k(ui, pencil, if editing_this { th().accent } else { th().ink2 }, th().window, 22.0, 0.72).on_hover_text(self.t("edit_msg")).clicked() {
                                 action = Some((false, m.id.clone()));
                             }
+                            if ui.small_button("☺").on_hover_text(self.t("react_tip")).clicked() {
+                                self.react_pick = if self.react_pick.as_deref() == Some(m.id.as_str()) { None } else { Some(m.id.clone()) };
+                            }
+                            if ui.small_button("↩").on_hover_text(self.t("reply_tip")).clicked() {
+                                self.reply_to = Some((ch.clone(), m.id.clone(), m.name.clone(), crate::chatx::snippet(&r.body, 80)));
+                                self.focus_input = 3;
+                            }
                             let lv = self.icons.get(ui.ctx(), "levels", SYM_LEVELS);
                             if icon_button_k(ui, lv, th().ink2, th().window, 22.0, 0.72).on_hover_text(self.t("sem_levels")).clicked() {
                                 self.analyze = Some((m.name.clone(), r.body.clone(), r.ts_ms));
@@ -2444,6 +3609,13 @@ impl CyberApp {
                             ui.add_space(6.0);
                             if !mine && !m.from.is_empty() && ui.small_button(self.t("rep_btn")).on_hover_text(self.t("rep_tip")).clicked() {
                                 self.report_draft = Some((m.from.clone(), Some(m.id.clone()), Some(ch.clone()), None));
+                            }
+                            if ui.small_button("☺").on_hover_text(self.t("react_tip")).clicked() {
+                                self.react_pick = if self.react_pick.as_deref() == Some(m.id.as_str()) { None } else { Some(m.id.clone()) };
+                            }
+                            if ui.small_button("↩").on_hover_text(self.t("reply_tip")).clicked() {
+                                self.reply_to = Some((ch.clone(), m.id.clone(), m.name.clone(), crate::chatx::snippet(&r.body, 80)));
+                                self.focus_input = 3;
                             }
                             if !r.body.trim().is_empty() {
                                 let lv = self.icons.get(ui.ctx(), "levels", SYM_LEVELS);
@@ -2493,13 +3665,81 @@ impl CyberApp {
                             }
                         });
                     }
-                    if !r.body.is_empty() {
-                        if let Some(nb) = self.body_view(ui, &m.id, &r.body, editable) {
-                            toggled = Some((m.id.clone(), nb, r.rev + 1));
+                    if let Some((inv, human)) = cybercord_node::guild::parse_invite(&r.body) {
+                        if !human.is_empty() {
+                            ui.label(RichText::new(&human).color(th().ink));
+                        }
+                        let member = self.guild(&inv.guild.id).is_some();
+                        egui::Frame::none().fill(th().card).stroke(Stroke::new(1.0, th().line)).rounding(Rounding::same(10.0)).inner_margin(egui::Margin::same(10.0)).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let (rr, _) = ui.allocate_exact_size(egui::vec2(36.0, 36.0), egui::Sense::hover());
+                                let col = inv.guild.color;
+                                ui.painter().rect_filled(rr, Rounding::same(10.0), Color32::from_rgb(col[0], col[1], col[2]));
+                                ui.painter().text(rr.center(), Align2::CENTER_CENTER, &inv.guild.icon, egui::FontId::proportional(18.0), Color32::WHITE);
+                                ui.vertical(|ui| {
+                                    ui.label(RichText::new(&inv.guild.name).color(th().ink).b());
+                                    ui.label(RichText::new(self.t("srv_card_sub").replace("{t}", &inv.guild.text.len().to_string()).replace("{v}", &inv.guild.voice.len().to_string())).color(th().ink2).small());
+                                });
+                                if member && ui.button(self.t("srv_open")).clicked() {
+                                    let id = inv.guild.id.clone();
+                                    self.open_guild(&id);
+                                }
+                            });
+                        });
+                    } else if let Some((q, opts)) = crate::chatx::parse_poll(&r.body) {
+                        self.poll_card(ui, ch, &m.id, &q, &opts, votes.get(&m.id), &me_key);
+                    } else if !r.body.is_empty() {
+                        let (quote, text) = match crate::chatx::parse_reply(&r.body) {
+                            Some((t, rest)) => (Some(t.to_string()), rest.to_string()),
+                            None => (None, r.body.clone()),
+                        };
+                        if let Some(t) = &quote {
+                            self.reply_quote(ui, ch, t);
+                        }
+                        if !text.is_empty() {
+                            if let Some(nb) = self.body_view(ui, &m.id, &text, editable && quote.is_none()) {
+                                toggled = Some((m.id.clone(), nb, r.rev + 1));
+                            }
                         }
                     }
                     if let Some(a) = &m.attach {
                         self.media_widget(ui, a, ch);
+                    }
+                    if let Some(list) = reacts.get(&m.id) {
+                        self.reaction_chips(ui, ch, &m.id, list, &me_key);
+                    }
+                    if self.react_pick.as_deref() == Some(m.id.as_str()) {
+                        ui.horizontal(|ui| {
+                            for e in crate::chatx::QUICK {
+                                let r = match self.emoji_tex(ui.ctx(), e) {
+                                    Some(t) => ui.add(egui::Button::image(SizedTexture::new(t, egui::vec2(22.0, 22.0))).fill(th().card).rounding(Rounding::same(8.0))),
+                                    None => ui.add(egui::Button::new(RichText::new(e).size(18.0)).fill(th().card).rounding(Rounding::same(8.0))),
+                                };
+                                if r.clicked() {
+                                    let body = crate::chatx::react_body(&m.id, e);
+                                    self.send_raw(ch, body);
+                                    self.react_pick = None;
+                                }
+                            }
+                        });
+                    }
+                    if !mine && !m.deleted {
+                        let key = format!("{}:{}", m.id, r.rev);
+                        let stranger = ch.is_dm() && self.friends.get(&ch.channel).map(|f| f.request).unwrap_or(true);
+                        let verdict = self
+                            .scam_cache
+                            .entry(key)
+                            .or_insert_with(|| {
+                                let text = match &m.attach {
+                                    Some(a) => format!("{}\n{}", cybercord_node::guild::visible_body(&r.body), a.name),
+                                    None => cybercord_node::guild::visible_body(&r.body).to_string(),
+                                };
+                                cybercord_node::scam::check(&text, stranger)
+                            })
+                            .clone();
+                        if let Some(v) = verdict {
+                            self.scam_banner(ui, &v, &m.from, &m.id, ch);
+                        }
                     }
                 });
                 let rect = Rect::from_min_max(top - egui::vec2(4.0, 2.0), egui::pos2(ui.max_rect().max.x, ui.cursor().min.y + 2.0));
@@ -2507,8 +3747,15 @@ impl CyberApp {
                 if hovered {
                     new_hover = Some(m.id.clone());
                 }
+                let at_me = !mine && (crate::chatx::mentions(&r.body, &self.self_name) || crate::chatx::parse_reply(&r.body).map(|(t, _)| self.views.get(ch).map(|v| v.msgs.iter().any(|x| x.id == t && x.from == self.self_id)).unwrap_or(false)).unwrap_or(false));
                 if hovered || editing_this {
                     ui.painter().set(bg, egui::Shape::rect_filled(rect, Rounding::same(6.0), if editing_this { th().sel } else { th().card }));
+                } else if at_me {
+                    let mark = Color32::from_rgb(0xe5, 0xa5, 0x0a);
+                    ui.painter().set(bg, egui::Shape::Vec(vec![
+                        egui::Shape::rect_filled(rect, Rounding::same(6.0), mark.gamma_multiply(0.12)),
+                        egui::Shape::rect_filled(Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height())), Rounding::same(1.5), mark),
+                    ]));
                 }
                 ui.add_space(6.0);
             }
@@ -2530,6 +3777,20 @@ impl CyberApp {
             self.anchor("composer", row.response.rect.expand(2.0));
             return;
         }
+        if self.draft_ch.as_ref() != Some(ch) && self.editing.as_ref().map(|e| e.0 == *ch).unwrap_or(true) {
+            if let Some(old) = self.draft_ch.take() {
+                if self.editing.is_none() {
+                    let text = std::mem::take(&mut self.input);
+                    if !text.trim().is_empty() {
+                        self.drafts.insert(old, text);
+                    }
+                }
+            }
+            if self.editing.is_none() {
+                self.input = self.drafts.remove(ch).unwrap_or_default();
+            }
+            self.draft_ch = Some(ch.clone());
+        }
         if let Some((ech, _, rev)) = self.editing.clone() {
             if ech != *ch {
                 self.cancel_edit();
@@ -2550,6 +3811,45 @@ impl CyberApp {
         }
         if !hints.is_empty() && self.settings.words_hints {
             self.hint_strip(ui, &hints);
+        }
+        // who is typing here
+        {
+            let now = Instant::now();
+            let names: Vec<String> = self.typing.get(ch).map(|t| t.iter().filter(|(_, at)| now.duration_since(**at) < Duration::from_secs(6)).map(|(n, _)| n.clone()).collect()).unwrap_or_default();
+            let line = match names.len() {
+                0 => String::new(),
+                1 => self.t("typing_one").replace("{name}", &names[0]),
+                2 => self.t("typing_two").replace("{a}", &names[0]).replace("{b}", &names[1]),
+                _ => self.t("typing_many").to_string(),
+            };
+            let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 16.0), egui::Sense::hover());
+            if !line.is_empty() {
+                let k = (ui.input(|i| i.time) * 3.0) as usize % 3;
+                ui.painter().text(r.left_center(), Align2::LEFT_CENTER, format!("{line}{}", ".".repeat(k + 1)), egui::FontId::proportional(12.0), th().ink2);
+                ui.ctx().request_repaint_after(Duration::from_millis(330));
+            }
+        }
+        if let Some((rch, _, name, snip)) = self.reply_to.clone() {
+            if rch == *ch {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("↩ {}", self.t("reply_to").replace("{name}", &name))).color(th().accent).b().small());
+                    ui.add(egui::Label::new(RichText::new(snip).color(th().ink2).small()).truncate());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("✕").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            self.reply_to = None;
+                        }
+                    });
+                });
+            }
+        }
+        // tell the room I'm typing (not more than every 3 s)
+        let len = self.input.chars().count();
+        if len != self.typing_len {
+            if len > self.typing_len && self.typing_sent.elapsed() > Duration::from_secs(3) && !self.input.starts_with('/') {
+                self.typing_sent = Instant::now();
+                let _ = self.handle.cmd_tx.send(Cmd::Typing(ch.clone()));
+            }
+            self.typing_len = len;
         }
         if self.math_mode || crate::math::has_math(&self.input) {
             let top = ui.cursor().min.y;
@@ -2578,6 +3878,11 @@ impl CyberApp {
                     }
                     if ui.button(self.t("help_btn")).clicked() {
                         self.help_ed = Some(cybercord_node::help::HelpRequest { kind: "food".into(), ..Default::default() });
+                        ui.close_menu();
+                    }
+                    if ui.button(self.t("poll_btn")).on_hover_text(self.t("poll_tip")).clicked() {
+                        self.input = self.t("poll_template").to_string();
+                        self.focus_input = 3;
                         ui.close_menu();
                     }
                     ui.separator();
@@ -5661,6 +6966,89 @@ const GUIDE: &[(&str, &[u8], &str, &str)] = &[
     ("g6", include_bytes!("../assets/guide/guide-6-voice.png"), "g6_h", "g6_b"),
 ];
 
+/// Someone's screen I'm watching.
+struct Watch {
+    peer: String,
+    name: String,
+    viewer: cybercord_node::screen::Viewer,
+    tex: Option<egui::TextureHandle>,
+    shown: u32,
+    full: bool,
+    asked: Instant,
+}
+
+/// The "create a server" form.
+struct NewGuild {
+    name: String,
+    icon: usize,
+    color: usize,
+    template: usize,
+}
+
+/// The server settings window: invite, channels, look.
+struct GuildEdit {
+    id: String,
+    tab: u8,
+    name: String,
+    icon: String,
+    color: [u8; 3],
+    text: String,
+    voice: String,
+    confirm_leave: bool,
+}
+
+const GUILD_ICONS: [&str; 16] = ["🎮", "🏡", "💬", "🎵", "🎨", "📚", "⚽", "🍕", "🚀", "🌱", "🐱", "☕", "🔧", "🎬", "❤", "⭐"];
+const GUILD_COLORS: [[u8; 3]; 8] = [[0x35, 0x84, 0xe4], [0x33, 0xd1, 0x7a], [0xe5, 0xa5, 0x0a], [0xff, 0x78, 0x00], [0xe0, 0x1b, 0x24], [0x91, 0x41, 0xac], [0x98, 0x6a, 0x44], [0x5e, 0x5c, 0x64]];
+
+/// Unread count at the right end of a channel row (red when it mentions me).
+fn unread_pill(ui: &egui::Ui, row: Rect, n: usize, at_me: bool) {
+    if n == 0 {
+        return;
+    }
+    let font = egui::FontId::new(10.5, egui::FontFamily::Name("bold".into()));
+    let g = ui.painter().layout_no_wrap(n.min(99).to_string(), font, Color32::WHITE);
+    let w = (g.size().x + 10.0).max(18.0);
+    let r = Rect::from_center_size(egui::pos2(row.right() - 8.0 - w / 2.0, row.center().y), egui::vec2(w, 16.0));
+    ui.painter().rect_filled(r, Rounding::same(8.0), if at_me { th().red } else { th().ink2 });
+    ui.painter().galley(r.center() - g.size() / 2.0, g, Color32::WHITE);
+}
+
+/// A small red "LIVE" mark (someone is showing a screen).
+fn live_badge(ui: &mut egui::Ui) -> egui::Response {
+    let font = egui::FontId::new(9.5, egui::FontFamily::Name("bold".into()));
+    let g = ui.painter().layout_no_wrap("LIVE".into(), font, Color32::WHITE);
+    let (r, resp) = ui.allocate_exact_size(g.size() + egui::vec2(10.0, 4.0), egui::Sense::click());
+    ui.painter().rect_filled(r, Rounding::same(4.0), Color32::from_rgb(0xe0, 0x1b, 0x24));
+    ui.painter().galley(r.center() - g.size() / 2.0, g, Color32::WHITE);
+    resp
+}
+
+/// A user server's rail tile: its colour, its emoji; round when not selected.
+fn guild_tile(ui: &mut egui::Ui, icon: &str, color: [u8; 3], selected: bool, badge: Option<usize>) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(48.0, 48.0), egui::Sense::click());
+    let hovered = resp.hovered();
+    let k = ui.ctx().animate_bool_with_time(resp.id, selected || hovered, 0.15);
+    let p = ui.painter();
+    if selected {
+        p.rect_filled(Rect::from_center_size(r.center() + egui::vec2(-1.0, 0.0), r.size() + egui::vec2(8.0, 8.0)), Rounding::same(16.0), th().window);
+    }
+    let col = Color32::from_rgb(color[0], color[1], color[2]);
+    p.rect_filled(r.expand(2.0 * k), Rounding::same(24.0 - 10.0 * k), col);
+    p.text(r.center(), Align2::CENTER_CENTER, icon, egui::FontId::proportional(22.0), Color32::WHITE);
+    let pill_h = if selected { 34.0 } else if hovered { 16.0 } else { 0.0 };
+    if pill_h > 0.0 {
+        let x = r.min.x - 10.0;
+        p.rect_filled(Rect::from_min_max(egui::pos2(x, r.center().y - pill_h / 2.0), egui::pos2(x + 4.0, r.center().y + pill_h / 2.0)), Rounding::same(2.0), th().ink);
+    }
+    if let Some(n) = badge {
+        let c = r.right_bottom() - egui::vec2(4.0, 4.0);
+        p.circle_filled(c, 9.0, th().rail);
+        p.circle_filled(c, 7.5, th().red);
+        p.text(c, Align2::CENTER_CENTER, n.min(99).to_string(), egui::FontId::new(10.0, egui::FontFamily::Name("bold".into())), Color32::WHITE);
+    }
+    resp
+}
+
 /// Messages drawn at once in a chat (more on request).
 const SHOW_MSGS: usize = 120;
 
@@ -6753,6 +8141,17 @@ impl CyberApp {
             self.settings.apply_levels();
             store::save_settings(&self.settings);
         }
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(self.t("share_quality")).color(c.ink));
+            let (smooth, sharp) = (self.t("share_smooth").to_string(), self.t("share_sharp").to_string());
+            let mut q = self.settings.screen_quality;
+            ui.selectable_value(&mut q, 0, smooth);
+            ui.selectable_value(&mut q, 1, sharp);
+            if q != self.settings.screen_quality {
+                self.settings.screen_quality = q;
+                store::save_settings(&self.settings);
+            }
+        });
         let auto_label = self.t("sens_auto");
         if ui.checkbox(&mut self.settings.sens_auto, auto_label).changed() {
             levels_changed = true;
@@ -7352,7 +8751,7 @@ fn spawn_event_pump(rx: std::sync::mpsc::Receiver<UiEvent>, tx: std::sync::mpsc:
                     let (enabled, me, active, lang) = st.lock().map(|s| (s.enabled, s.my_name.clone(), s.active, s.lang)).unwrap_or((false, String::new(), true, Lang::En));
                     // only fresh messages (not history arriving by sync), once each
                     let fresh = m.ts_ms + 120_000 > now_ms() && m.ts_ms + 5_000 > started;
-                    if enabled && !active && fresh && m.edits.is_none() && m.name != me && seen.insert(m.id.clone()) {
+                    if enabled && !active && fresh && m.edits.is_none() && m.name != me && !crate::chatx::is_hidden(&m.body) && seen.insert(m.id.clone()) {
                         let mention = me.chars().count() >= 2 && m.body.to_lowercase().contains(&me.to_lowercase());
                         if m.channel.is_dm() || mention {
                             let title = if m.channel.is_dm() { m.name.clone() } else { {
@@ -7375,6 +8774,14 @@ fn spawn_event_pump(rx: std::sync::mpsc::Receiver<UiEvent>, tx: std::sync::mpsc:
             }
         })
         .ok();
+}
+
+/// Open a web link in the browser (adds https:// to "www.…" / "site.com").
+fn open_url(url: &str) {
+    let u = if url.contains("://") { url.to_string() } else { format!("https://{url}") };
+    if u.starts_with("http://") || u.starts_with("https://") {
+        open_path(std::path::Path::new(&u));
+    }
 }
 
 fn notify_desktop(title: &str, body: &str) {
@@ -7834,6 +9241,9 @@ impl CyberApp {
                 p.text(r.center() + egui::vec2(0.0, 6.0), Align2::CENTER_CENTER, ext, egui::FontId::new(10.5, egui::FontFamily::Name("bold".into())), c.on_accent);
                 ui.vertical(|ui| {
                     ui.add(egui::Label::new(RichText::new(&a.name).color(c.ink).b()).truncate());
+                    if cybercord_node::scam::risky_file(&a.name) {
+                        ui.add(egui::Label::new(RichText::new(self.t("scam_file")).color(c.red).small()).wrap());
+                    }
                     let status = match &t {
                         Some(t) => format!("{} · {}", human_size(a.size), self.transfer_status(t)),
                         None => human_size(a.size),

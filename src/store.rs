@@ -275,6 +275,12 @@ pub struct Settings {
     /// Noise suppression on the microphone.
     #[serde(default = "yes")]
     pub denoise: bool,
+    /// Screen sharing: 0 = smooth (more frames), 1 = sharp (more pixels).
+    #[serde(default)]
+    pub screen_quality: u8,
+    /// How loud each person sounds to me (peer id → 0…2; missing = 1).
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub volumes: std::collections::HashMap<String, f32>,
     /// Colour theme id (see the app's theme list); empty = GNOME light.
     #[serde(default)]
     pub theme: String,
@@ -387,6 +393,9 @@ impl Settings {
     pub fn apply_levels(&self) {
         crate::voice::set_levels(self.in_vol, self.out_vol, (!self.sens_auto).then_some(self.sens_db));
         crate::voice::set_denoise(self.denoise);
+        for (who, g) in &self.volumes {
+            crate::voice::set_gain(who, *g);
+        }
     }
 }
 

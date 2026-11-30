@@ -1,6 +1,6 @@
 [package]
 name = "cybercord-node"
-version = "0.26.1"
+version = "0.27.0"
 edition = "2021"
 description = "CyberCord — serverless peer-to-peer chat (SocioCyberneering Inc.)"
 license = "MIT OR Apache-2.0"
@@ -87,9 +87,16 @@ strip = true
 # AppIndicator extension, KDE), native tray on Windows.
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = { version = "0.3", features = ["blocking"] }
+# screen sharing: X11 (GetImage), wlroots Wayland (screencopy), GNOME/KDE (portal)
+x11rb = { version = "0.13", features = ["randr"] }
+wayland-client = "0.31"
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+memmap2 = "0.9"
+libc = "0.2"
+zbus = { version = "4.4", default-features = false, features = ["async-io"] }
 
 [target.'cfg(windows)'.dependencies]
 tray-icon = "0.21"
 # show the hidden window from the tray (a hidden window gets no frames, so
 # egui viewport commands alone cannot bring it back)
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi"] }

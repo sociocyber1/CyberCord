@@ -3,6 +3,7 @@
 //! engine with a terminal front-end. There are no servers: every copy is a node.
 
 mod app;
+mod chatx;
 mod dev;
 mod update;
 mod papers;
@@ -198,6 +199,13 @@ commands:
   /send <path> [text]            send a GIF/image/music file to the open channel
   /dmsend <friend> <path>        send a GIF/image file to a friend
   /open guild/channel            switch channel
+  /server new <name>             create your own server (prints its id)
+  /server invite <id> <peer>     invite someone (peer id) to your server
+  /server leave <id>             leave a server
+  /screen [sharp]                show your screen in your voice room
+  /unscreen                      stop showing it
+  /watch <name|peer>             watch someone's screen in your voice room
+  /servers                       servers you are in
   /circle [seconds]              record a video circle from the webcam and send it
   /play [file]                   play a music file, or the newest music message here
   /stop                          stop the music
@@ -272,6 +280,11 @@ fn run_headless(cfg: NetConfig, channel: &str, bot_room: Option<String>) -> anyh
     let stats: Arc<Mutex<String>> = Arc::new(Mutex::new("scanning…".into()));
     let nodes: Arc<Mutex<Vec<cybercord_node::types::NodeInfo>>> = Arc::new(Mutex::new(Vec::new()));
     let nodes2 = nodes.clone();
+    let guilds: Arc<Mutex<Vec<(String, String, usize)>>> = Arc::new(Mutex::new(Vec::new()));
+    let guilds2 = guilds.clone();
+    let screens: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let screens2 = screens.clone();
+    let mut viewer: Option<(cybercord_node::screen::Viewer, std::time::Instant, u32)> = None;
     let xfers: Arc<Mutex<Vec<cybercord_node::transfer::TransferInfo>>> = Arc::new(Mutex::new(Vec::new()));
     let xfers2 = xfers.clone();
 
@@ -313,7 +326,13 @@ fn run_headless(cfg: NetConfig, channel: &str, bot_room: Option<String>) -> anyh
                     match (&e.edits, e.deleted) {
                         (Some(t), true) => println!("[{}] {room} {} deleted message {}", clock(e.ts_ms), e.name, &t[..t.len().min(8)]),
                         (Some(t), false) => println!("[{}] {room} {} edited {} → v{}: {}", clock(e.ts_ms), e.name, &t[..t.len().min(8)], e.rev, e.body),
-                        _ => println!("[{}] {room} {}: {}{media}", clock(e.ts_ms), e.name, e.body),
+                        _ => {
+                            let warn = match cybercord_node::scam::check(&e.body, e.channel.is_dm()) {
+                                Some(v) => format!("  ⚠ {:?}: {}", v.level, v.reasons.join(",")),
+                                None => String::new(),
+                            };
+                            println!("[{}] {room} {}: {}{media}{warn}", clock(e.ts_ms), e.name, e.body)
+                        }
                     }
                 }
                 UiEvent::Peer { id, connected, .. } => {
@@ -375,6 +394,34 @@ fn run_headless(cfg: NetConfig, channel: &str, bot_room: Option<String>) -> anyh
                     }
                 }
                 UiEvent::Unfriend(p) => println!("· blocked {}", &p[..p.len().min(12)]),
+                UiEvent::Guilds(list) => {
+                    *guilds2.lock().unwrap() = list.iter().map(|m| (m.guild.id.clone(), m.guild.name.clone(), m.guild.text.len())).collect();
+                }
+                UiEvent::Typing { channel, name } => {
+                    let _ = (channel, name);
+                }
+                UiEvent::ScreenShares(list) => {
+                    println!("· screens in this room: {}", if list.is_empty() { "none".to_string() } else { list.iter().map(|(p, n)| format!("{n} ({})", &p[..p.len().min(12)])).collect::<Vec<_>>().join(", ") });
+                    *screens2.lock().unwrap() = list;
+                }
+                UiEvent::Sharing { on, error } => match error {
+                    Some(e) => println!("· screen sharing failed: {e}"),
+                    None => println!("· screen sharing {}", if on { "on" } else { "off" }),
+                },
+                UiEvent::ScreenFrame { peer, key, gap, data, .. } => {
+                    let v = viewer.get_or_insert_with(|| (cybercord_node::screen::Viewer::new(), std::time::Instant::now(), 0));
+                    v.0.push(key, gap, data);
+                    if v.1.elapsed().as_secs() >= 2 {
+                        v.1 = std::time::Instant::now();
+                        let n = v.0.frames.load(std::sync::atomic::Ordering::Relaxed);
+                        let size = v.0.latest.lock().unwrap().as_ref().map(|p| format!("{}x{}", p.w, p.h)).unwrap_or_else(|| "-".into());
+                        println!("· screen of {}: {} pictures decoded ({size}, +{})", &peer[..peer.len().min(12)], n, n - v.2);
+                        v.2 = n;
+                    }
+                }
+                UiEvent::GuildCreated(id) => println!("· server created: {id}  (channels: /open {id}/general)"),
+                UiEvent::GuildJoined { id, name, by } => println!("· {by} added you to server \"{name}\" ({id})"),
+                UiEvent::GuildRoster { id, members } => println!("· server {id}: here {}", members.iter().map(|h| h.name.clone()).collect::<Vec<_>>().join(", ")),
                 UiEvent::Search { query, users } => {
                     println!("· search \"{query}\": {} found", users.len());
                     for u in users.iter().take(20) {
@@ -703,9 +750,51 @@ fn run_headless(cfg: NetConfig, channel: &str, bot_room: Option<String>) -> anyh
                 "node" => {
                     let _ = handle.cmd_tx.send(Cmd::AddNode(arg.to_string()));
                 }
+                "servers" => {
+                    for (id, name, n) in guilds.lock().unwrap().iter() {
+                        println!("  {id}  {name}  ({n} channels)");
+                    }
+                }
+                "screen" => {
+                    let _ = handle.cmd_tx.send(Cmd::ShareScreen { quality: if arg.trim() == "sharp" { 1 } else { 0 } });
+                }
+                "unscreen" => {
+                    let _ = handle.cmd_tx.send(Cmd::StopShare);
+                }
+                "watch" => {
+                    let a = arg.trim();
+                    let peer = screens.lock().unwrap().iter().find(|(p, n)| p == a || n.eq_ignore_ascii_case(a)).map(|(p, _)| p.clone()).unwrap_or_else(|| a.to_string());
+                    println!("· watching {}", &peer[..peer.len().min(12)]);
+                    let _ = handle.cmd_tx.send(Cmd::WatchScreen { peer });
+                }
+                "typing" => {
+                    let _ = handle.cmd_tx.send(Cmd::Typing(current.clone()));
+                }
+                "unwatch" => {
+                    let _ = handle.cmd_tx.send(Cmd::StopWatch);
+                }
+                "server" => {
+                    let mut it = arg.splitn(3, ' ');
+                    match (it.next(), it.next(), it.next()) {
+                        (Some("new"), Some(n), rest) => {
+                            let full = match rest { Some(r) => format!("{n} {r}"), None => n.to_string() };
+                            let _ = handle.cmd_tx.send(Cmd::CreateGuild { name: full, icon: "★".into(), color: [0x35, 0x84, 0xe4], text: vec!["general".into(), "games".into()], voice: vec!["voice".into()] });
+                        }
+                        (Some("invite"), Some(id), Some(peer)) => {
+                            let _ = handle.cmd_tx.send(Cmd::InviteToGuild { id: id.into(), peer: peer.trim().into(), text: "Join my server".into() });
+                        }
+                        (Some("leave"), Some(id), _) => {
+                            let _ = handle.cmd_tx.send(Cmd::LeaveGuild(id.into()));
+                        }
+                        _ => println!("usage: /server new <name> | /server invite <id> <peer> | /server leave <id>"),
+                    }
+                }
                 "open" => {
                     current = parse_channel(arg);
                     println!("· opened {}/{}", current.guild, current.channel);
+                    if !current.is_dm() {
+                        let _ = handle.cmd_tx.send(Cmd::Subscribe(current.clone()));
+                    }
                     let _ = handle.cmd_tx.send(Cmd::RequestSync { channel: current.clone(), since_ms: 0 });
                 }
                 other => println!("· unknown /{other} (try /help)"),

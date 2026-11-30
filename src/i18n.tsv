@@ -817,3 +817,122 @@ quit_app_tip	Stops the app completely (your node too)	Полностью зак�
 already_running	CyberCord is already running — showing its window	CyberCord уже запущен — показываю его окно	CyberCord уже запущено — показую його вікно	CyberCord läuft bereits	CyberCord ya está en marcha	CyberCord est déjà lancé	CyberCord 已在运行	CyberCord は既に実行中です
 denoise	Noise suppression	Шумоподавление	Шумозаглушення	Rauschunterdrückung	Supresión de ruido	Suppression du bruit	降噪	ノイズ抑制
 denoise_tip	Removes fan, keyboard and street noise from your microphone (RNNoise, on your computer)	Убирает шум вентилятора, клавиатуры, улицы из микрофона (RNNoise, на вашем компьютере)	Прибирає шум вентилятора, клавіатури, вулиці (RNNoise, на вашому комп'ютері)	Entfernt Lüfter-, Tastatur- und Straßengeräusche	Elimina ruido de ventilador, teclado y calle	Supprime le bruit du ventilateur, du clavier, de la rue	去除风扇、键盘和街道噪声	ファンやキーボード、街の雑音を除去
+srv_new_tip	Create your own server — for friends, family, a game	Создать свой сервер — для друзей, семьи, игры	Створити свій сервер — для друзів, родини, гри					
+srv_new_title	Your own server	Свой сервер	Свій сервер					
+srv_new_sub	Text and voice channels for your people. It lives only on members' computers — no hosting, no VPS.	Текстовые и голосовые каналы для своих. Живёт только на компьютерах участников — без хостинга и VPS.	Текстові й голосові канали для своїх. Живе лише на комп'ютерах учасників — без хостингу й VPS.					
+srv_name	Name	Название	Назва					
+srv_name_hint	e.g. Friends, Family, Squad	например: Друзья, Семья, Отряд	наприклад: Друзі, Родина, Загін					
+srv_template	Channels to start with	С какими каналами начать	З якими каналами почати					
+srv_tpl_friends	Friends	Друзья	Друзі					
+srv_tpl_family	Family	Семья	Родина					
+srv_tpl_game	Game	Игра	Гра					
+srv_ch_general	general	общий	загальний					
+srv_ch_memes	memes	мемы	меми					
+srv_ch_games	games	игры	ігри					
+srv_ch_photos	photos	фото	фото					
+srv_ch_plans	plans	планы	плани					
+srv_ch_tactics	tactics	тактика	тактика					
+srv_ch_clips	clips	клипы	кліпи					
+srv_v_general	hangout	общий	загальний					
+srv_v_games	gaming	игры	ігри					
+srv_v_family	family call	семейный	родинний					
+srv_v_lobby	lobby	лобби	лобі					
+srv_v_team	team	команда	команда					
+srv_private_note	Only people you invite can read and hear it: everything is encrypted with the server key.	Читать и слышать могут только приглашённые: всё шифруется ключом сервера.	Читати й чути можуть лише запрошені: усе шифрується ключем сервера.					
+srv_create	Create	Создать	Створити					
+srv_created	Server created — invite your people	Сервер создан — пригласите своих	Сервер створено — запросіть своїх					
+srv_joined_toast	{by} added you to the server “{name}”	{by} добавил(а) вас на сервер «{name}»	{by} додав(ла) вас на сервер «{name}»					
+srv_here	{n} here now	сейчас здесь: {n}	зараз тут: {n}					
+srv_settings	Server settings	Настройки сервера	Налаштування сервера					
+srv_invite_btn	+ Invite people	+ Пригласить людей	+ Запросити людей					
+srv_added_by	{by} added you to this server.	Вас добавил(а) {by}.	Вас додав(ла) {by}.					
+srv_stay	Stay	Остаться	Залишитися					
+srv_leave	Leave server	Покинуть сервер	Покинути сервер					
+srv_leave_sure	Yes, leave	Да, покинуть	Так, покинути					
+srv_leave_sub	The server disappears from your list; its history stays on your computer. Someone can invite you again.	Сервер пропадёт из списка; история останется на вашем компьютере. Вас смогут пригласить снова.	Сервер зникне зі списку; історія залишиться на вашому комп'ютері.					
+srv_tab_invite	Invite	Пригласить	Запросити					
+srv_tab_channels	Channels	Каналы	Канали					
+srv_tab_look	Name & icon	Название и значок	Назва й значок					
+srv_tab_leave	Leave	Покинуть	Покинути					
+srv_invite_sub	Type their @handle or name: the server appears in their list by itself.	Введите @ник или имя: сервер сам появится в их списке слева.	Введіть @нік або ім'я: сервер сам з'явиться в їхньому списку.					
+srv_invite_hint	@handle or name	@ник или имя	@нік або ім'я					
+srv_invite_searching	Searching the network…	Ищу в сети…	Шукаю в мережі…					
+srv_invite_one	Invite	Пригласить	Запросити					
+srv_already	here	уже здесь	вже тут					
+srv_invite_text	Join my server “{name}” in CyberCord	Приглашаю на свой сервер «{name}» в CyberCord	Запрошую на свій сервер «{name}» у CyberCord					
+srv_invited	Invitation sent to {name}	Приглашение отправлено: {name}	Запрошення надіслано: {name}					
+srv_channels_hint	One channel per line. Members get the new list automatically.	По одному каналу в строке. Участники получат новый список сами.	По одному каналу в рядку. Учасники отримають новий список самі.					
+srv_saved	Saved — members will see it	Сохранено — участники увидят	Збережено — учасники побачать					
+srv_card_sub	server · {t} text, {v} voice channels	сервер · каналов: {t} текст., {v} голос.	сервер · каналів: {t} текст., {v} голос.					
+srv_open	Open	Открыть	Відкрити					
+save	Save	Сохранить	Зберегти	Speichern	Guardar	Enregistrer	保存	保存
+srv_owner	owner	владелец	власник					
+srv_leave_short	Leave	Покинуть	Покинути					
+scam_danger	This looks like a scam	Похоже на мошенничество	Схоже на шахрайство					
+scam_caution	Be careful with this message	Осторожно с этим сообщением	Обережно з цим повідомленням					
+scam_code	Asks for a code from an SMS / app. Whoever has the code gets into your account.	Просят код из SMS или приложения. У кого код — тот и входит в ваш аккаунт.	Просять код із SMS чи застосунку. У кого код — той і входить у ваш акаунт.					
+scam_seed	Asks for a seed phrase / private key: that is the wallet itself.	Просят сид-фразу или приватный ключ — это и есть сам кошелёк.	Просять сід-фразу чи приватний ключ — це і є сам гаманець.					
+scam_card	Asks for card details (number, CVV, PIN).	Просят данные карты (номер, CVV, ПИН).	Просять дані картки (номер, CVV, ПІН).					
+scam_lookalike	A link to a site that imitates a well-known one.	Ссылка на сайт, который выдаёт себя за известный.	Посилання на сайт, що видає себе за відомий.					
+scam_at_trick	The link hides its real address after an “@”.	Ссылка прячет настоящий адрес после «@».	Посилання ховає справжню адресу після «@».					
+scam_mixed	The site name mixes Latin and Cyrillic letters (looks the same, is a different site).	В имени сайта смешаны латиница и кириллица: выглядит так же, но это другой сайт.	У назві сайту змішано латиницю й кирилицю: виглядає так само, але це інший сайт.					
+scam_punycode	The site name is written in disguised letters (xn--…).	Имя сайта записано замаскированными буквами (xn--…).	Назву сайту записано замаскованими літерами (xn--…).					
+scam_ip_link	The link goes to a bare IP address, not a named site.	Ссылка ведёт на голый IP-адрес, а не на сайт с именем.	Посилання веде на голу IP-адресу.					
+scam_short	A shortened link: the real address is hidden.	Сокращённая ссылка: настоящий адрес скрыт.	Скорочене посилання: справжню адресу приховано.					
+scam_cheap_tld	A domain zone often used for throwaway sites.	Доменная зона, которую часто берут для одноразовых сайтов.	Доменна зона, яку часто беруть для одноразових сайтів.					
+scam_crypto	“Send crypto, get double back” / giveaway: a classic theft.	«Отправь крипту — вернём вдвое» / раздача: классическая кража.	«Надішли крипту — повернемо вдвічі» / роздача: класична крадіжка.					
+scam_wallet	Asks to send money to a crypto wallet.	Просят перевести деньги на криптокошелёк.	Просять переказати гроші на криптогаманець.					
+scam_support	Introduces itself as support / bank security. Real ones don't write in chats.	Представляются поддержкой или службой безопасности. Настоящие в чаты не пишут.	Представляються підтримкою чи службою безпеки. Справжні в чати не пишуть.					
+scam_threat	Threatens a blocked account or a “suspicious operation”.	Пугают блокировкой аккаунта или «подозрительной операцией».	Лякають блокуванням акаунта або «підозрілою операцією».					
+scam_prize	A prize or something free you didn't ask for.	Приз или «бесплатное», о котором вы не просили.	Приз або «безкоштовне», про яке ви не просили.					
+scam_invest	Promises guaranteed profit.	Обещают гарантированный доход.	Обіцяють гарантований дохід.					
+scam_urgent	Rushes you (“urgently”, “within an hour”).	Торопят («срочно», «в течение часа»).	Квапить («терміново», «протягом години»).					
+scam_exe	Sends a program (.exe, .scr, .apk…) as if it were a document.	Присылают программу (.exe, .scr, .apk…) под видом документа.	Надсилають програму (.exe, .scr, .apk…) під виглядом документа.					
+scam_fake_link	{host} is not {real}	{host} — это не {real}	{host} — це не {real}					
+scam_tip	Never share codes, passwords or seed phrases. Checked on your computer; nothing is sent anywhere.	Никому не сообщайте коды, пароли и сид-фразы. Проверка идёт на вашем компьютере, никуда не отправляется.	Нікому не повідомляйте коди, паролі й сід-фрази. Перевірка йде на вашому комп'ютері.					
+scam_file	⚠ This is a program, not a document: it runs when opened.	⚠ Это программа, а не документ: запустится при открытии.	⚠ Це програма, а не документ: запуститься при відкритті.					
+scam_out_title	Are you sure?	Точно отправить?	Точно надіслати?					
+scam_out_code	This looks like a confirmation code. Scammers ask for these to take over accounts — even “by mistake”, “to check”, or as “support”.	Похоже на код подтверждения. Мошенники просят такие коды, чтобы угнать аккаунт — «по ошибке», «для проверки», «от поддержки».	Схоже на код підтвердження. Шахраї просять такі коди, щоб викрасти акаунт.					
+scam_out_seed	This looks like a wallet seed phrase. Whoever has it owns the wallet.	Похоже на сид-фразу кошелька. У кого она — тот и владелец кошелька.	Схоже на сід-фразу гаманця. У кого вона — той і власник гаманця.					
+scam_out_card	This looks like card details. Nobody needs them in a chat.	Похоже на данные карты. В чате они никому не нужны.	Схоже на дані картки. У чаті вони нікому не потрібні.					
+scam_out_rule	Rule: codes, passwords and seed phrases are for you only.	Правило: коды, пароли и сид-фразы — только для вас.	Правило: коди, паролі й сід-фрази — лише для вас.					
+scam_out_cancel	Don't send	Не отправлять	Не надсилати					
+scam_out_send	Send anyway	Всё равно отправить	Все одно надіслати					
+link_check_title	Check the link	Проверьте ссылку	Перевірте посилання					
+link_goes_to	The link really goes to:	Ссылка на самом деле ведёт на:	Посилання насправді веде на:					
+link_not_real	This is NOT {real}	Это НЕ {real}	Це НЕ {real}					
+link_stay	Don't open	Не открывать	Не відкривати					
+link_open_anyway	Open anyway	Всё равно открыть	Все одно відкрити					
+share_start	Share screen	Показать экран	Показати екран					
+share_stop	Stop sharing	Остановить показ	Зупинити показ					
+share_starting	Starting…	Запускаю…	Запускаю…					
+share_tip	Everyone in this voice room can watch. Straight from your computer — no server.	Смотреть смогут все в этой голосовой комнате. Прямо с вашего компьютера, без сервера.	Дивитися зможуть усі в цій голосовій кімнаті. Прямо з вашого комп'ютера, без сервера.					
+share_watch	Watch	Смотреть	Дивитися					
+share_title	Screen	Экран	Екран					
+share_waiting	Waiting for the picture…	Жду картинку…	Чекаю картинку…					
+share_full	⛶ Full screen	⛶ На весь экран	⛶ На весь екран					
+share_exit_full	Exit full screen (Esc)	Выйти из полноэкранного (Esc)	Вийти з повноекранного (Esc)					
+share_started_toast	{name} is sharing the screen — “Watch” in the voice box	{name} показывает экран — «Смотреть» в панели голоса	{name} показує екран — «Дивитися» в панелі голосу					
+share_ended	{name} stopped sharing	{name} закончил(а) показ	{name} завершив(ла) показ					
+share_failed	Couldn't share the screen:	Не получилось показать экран:	Не вдалося показати екран:					
+share_quality	Screen sharing:	Показ экрана:	Показ екрана:					
+share_smooth	Smooth (games, video)	Плавно (игры, видео)	Плавно (ігри, відео)					
+share_sharp	Sharp (text, code)	Чётко (текст, код)	Чітко (текст, код)					
+react_tip	React	Реакция	Реакція					
+reply_tip	Reply	Ответить	Відповісти					
+reply_to	Replying to {name}:	Ответ для {name}:	Відповідь для {name}:					
+reply_missing	(message not here)	(сообщения здесь нет)	(повідомлення тут немає)					
+typing_one	{name} is typing	{name} печатает	{name} друкує					
+typing_two	{a} and {b} are typing	{a} и {b} печатают	{a} і {b} друкують					
+typing_many	Several people are typing	Несколько человек печатают	Кілька людей друкують					
+search_hint	Search this chat (Esc to close)	Поиск по чату (Esc — закрыть)	Пошук у чаті (Esc — закрити)					
+search_none	Nothing found	Ничего не найдено	Нічого не знайдено					
+poll_btn	📊 Poll	📊 Опрос	📊 Опитування					
+poll_tip	Question | option | option …	Вопрос | вариант | вариант …	Питання | варіант | варіант …					
+poll_template	/poll Question? | Yes | No	/poll Вопрос? | Да | Нет	/poll Питання? | Так | Ні					
+poll_total	{n} votes · click to vote, again to change	голосов: {n} · нажмите, чтобы проголосовать (можно передумать)	голосів: {n} · натисніть, щоб проголосувати					
+vol_tip	Click: how loud this person is for you	Нажмите: громкость этого человека для вас	Натисніть: гучність цієї людини для вас					
+vol_h	Only for you; others hear as before.	Только для вас; другие слышат как раньше.	Лише для вас; інші чують як раніше.					
+vol_mute	Mute	Выключить	Вимкнути					
+switch_h	Go to… (Ctrl+K)	Перейти… (Ctrl+K)	Перейти… (Ctrl+K)					
+switch_hint	channel, server or person	канал, сервер или человек	канал, сервер або людина					

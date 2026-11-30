@@ -323,6 +323,24 @@ impl Gate {
 
 static DENOISE: AtomicBool = AtomicBool::new(true);
 
+/// Per-person playback volume (peer id → 0.0…2.0); missing = 1.0.
+static GAINS: std::sync::Mutex<Option<std::collections::HashMap<String, f32>>> = std::sync::Mutex::new(None);
+
+/// Set how loud one person sounds to me (1.0 = as is, 0 = muted, up to 2.0).
+pub fn set_gain(who: &str, gain: f32) {
+    let mut g = GAINS.lock().unwrap();
+    let map = g.get_or_insert_with(Default::default);
+    if (gain - 1.0).abs() < 0.01 {
+        map.remove(who);
+    } else {
+        map.insert(who.to_string(), gain.clamp(0.0, 2.0));
+    }
+}
+
+fn gain_of(who: &str) -> f32 {
+    GAINS.lock().unwrap().as_ref().and_then(|m| m.get(who).copied()).unwrap_or(1.0)
+}
+
 /// Noise suppression on the microphone (RNNoise): keyboard, fan, street.
 pub fn set_denoise(on: bool) {
     DENOISE.store(on, Ordering::Relaxed);
@@ -627,12 +645,13 @@ impl Mixer {
         let n = out.len();
         let mut acc = vec![0i32; n];
         let mut stats = self.stats;
-        for sp in self.speakers.values_mut() {
+        for (who, sp) in self.speakers.iter_mut() {
             sp.fill(n, &mut stats);
+            let g = gain_of(who);
             for a in acc.iter_mut() {
                 match sp.cur.pop_front() {
                     Some(s) => {
-                        *a += s as i32;
+                        *a += if g == 1.0 { s as i32 } else { (s as f32 * g) as i32 };
                         sp.last_val = s;
                     }
                     None => break,
@@ -909,6 +928,20 @@ mod tests {
 
     /// 20 s of a tone over a bad network: 0–120 ms jitter, 3 % loss, bursts.
     /// The listener must hear it continuously with a bounded delay.
+    #[test]
+    fn per_person_volume() {
+        let mut m = Mixer::default();
+        set_gain("quiet", 0.5);
+        for seq in 0..6u32 {
+            m.push("quiet", seq, Frame::Full(vec![10_000; FRAME_SAMPLES]));
+        }
+        let mut out = vec![0i16; FRAME_SAMPLES * 6];
+        m.pull(&mut out);
+        let peak = out.iter().map(|v| v.abs()).max().unwrap();
+        assert!(peak > 4000 && peak <= 5200, "{peak}");
+        set_gain("quiet", 1.0);
+    }
+
     #[test]
     fn bad_network_stays_smooth() {
         let mut rng: u64 = 12345;

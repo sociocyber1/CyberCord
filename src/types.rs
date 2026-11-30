@@ -501,9 +501,36 @@ pub enum Wire {
     /// "Received these direct messages" (DM topic, or the post topic when the
     /// sender is not in our DM room). `from` is the one who received them.
     DmAck { from: String, to: String, ids: Vec<String> },
+    /// Something said in one of the user-made servers, encrypted with that
+    /// server's key: `g` server id, `n` nonce, `c` the inner `Wire` (JSON).
+    Enc { g: String, n: String, c: String },
+    /// A server's signed description (inside `Enc`, on `cc/g/<id>`): newer `rev` wins.
+    GuildMeta(crate::guild::Guild),
+    /// "I'm showing my screen in this voice room" (voice topic, every 2 s).
+    /// (`ts` keeps repeats from looking like duplicates to gossip.)
+    ScreenOn { peer: String, name: String, w: u16, h: u16, ts: u64 },
+    /// I stopped showing my screen (voice topic).
+    ScreenOff { peer: String, ts: u64 },
+    /// A piece of screen video (H.264, base64) on the sharer's screen topic.
+    ScreenFrame { seq: u32, key: bool, w: u16, h: u16, data: String },
+    /// A viewer asks the sharer for a full picture (screen topic).
+    ScreenKeyReq { to: String, ts: u64 },
+    /// "I can't get `sharer`'s picture": room members connected to both of us
+    /// carry it for a while (voice topic).
+    ScreenRelay { sharer: String, viewer: String, ts: u64 },
+    /// "I'm typing" in this room (its own topic; at most every few seconds).
+    Typing { name: String, ts: u64 },
+    /// "I'm here" inside a server (inside `Enc`); `rev` = the description I have.
+    GuildHello { hello: crate::guild::Hello, rev: u32 },
     /// "Please send me your encryption keys" (post topic): needed to seal the
     /// first message to someone found by handle.
-    KeysReq { to: String },
+    KeysReq {
+        to: String,
+        /// Makes each request unique: gossip drops byte-identical messages
+        /// for a minute, so two people asking for the same keys lost one.
+        #[serde(default)]
+        ts: u64,
+    },
     /// "I just joined: please send your profiles" (control topic). Each node
     /// answers at most once a minute, however many people join.
     ProfileReq,
