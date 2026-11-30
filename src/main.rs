@@ -20,6 +20,7 @@ mod i18n;
 mod media;
 mod theme;
 mod tray;
+mod single;
 mod music;
 mod voice_rec;
 
@@ -155,7 +156,13 @@ fn main() -> anyhow::Result<()> {
                 std::process::exit(0);
             });
         }
-        app::run_gui(cfg, args.minimized).map_err(|e| anyhow::anyhow!("gui: {e}"))
+        if std::env::var("CYBERCORD_DEV_CHILD").is_err() && single::already_running() {
+            println!("{}", i18n::tr_dyn(i18n::system(), "already_running"));
+            return Ok(());
+        }
+        let r = app::run_gui(cfg, args.minimized).map_err(|e| anyhow::anyhow!("gui: {e}"));
+        // the window is gone: don't linger as an invisible process
+        std::process::exit(if r.is_ok() { 0 } else { 1 });
     }
 }
 

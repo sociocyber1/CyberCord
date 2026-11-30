@@ -272,6 +272,9 @@ pub struct Settings {
     pub sens_auto: bool,
     #[serde(default = "minus50")]
     pub sens_db: f32,
+    /// Noise suppression on the microphone.
+    #[serde(default = "yes")]
+    pub denoise: bool,
     /// Colour theme id (see the app's theme list); empty = GNOME light.
     #[serde(default)]
     pub theme: String,
@@ -383,6 +386,7 @@ impl Settings {
     /// Push the sound levels to the audio engine.
     pub fn apply_levels(&self) {
         crate::voice::set_levels(self.in_vol, self.out_vol, (!self.sens_auto).then_some(self.sens_db));
+        crate::voice::set_denoise(self.denoise);
     }
 }
 

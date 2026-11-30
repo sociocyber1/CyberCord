@@ -1,6 +1,6 @@
 [package]
 name = "cybercord-node"
-version = "0.26.0"
+version = "0.26.1"
 edition = "2021"
 description = "CyberCord — serverless peer-to-peer chat (SocioCyberneering Inc.)"
 license = "MIT OR Apache-2.0"
@@ -48,6 +48,8 @@ egui = "0.29"
 # Real microphone/speaker I/O. Optional because it needs the system audio stack
 # (ALSA/PipeWire on Linux). Build with `--features voice` to enable real audio.
 cpal = { version = "0.15", optional = true }
+# noise suppression for voice (RNNoise, pure Rust)
+nnnoiseless = "0.5"
 # Webcam for video circles (V4L2 on Linux, Media Foundation on Windows).
 nokhwa = { version = "0.10", features = ["input-native"], optional = true }
 blake3 = "1"

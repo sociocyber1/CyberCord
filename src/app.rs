@@ -278,6 +278,10 @@ pub struct CyberApp {
     show_downloads: bool,
     /// open in-app document ("Words matter" etc.) and when the last hint toast was shown
     doc_open: Option<Doc>,
+    /// Closing tried to minimize: check that it worked (else quit).
+    close_check: Option<Instant>,
+    /// How many of the latest messages each chat draws.
+    show_limit: HashMap<ChannelId, usize>,
     /// My direct messages waiting for the recipient's confirmation / confirmed.
     outbox: HashSet<String>,
     delivered: HashSet<String>,
@@ -331,6 +335,7 @@ pub struct CyberApp {
 impl CyberApp {
     pub fn new(cc: &eframe::CreationContext<'_>, cfg: NetConfig) -> Self {
         crate::tray::set_native_window(cc);
+        let _ = crate::single::CTX.set(cc.egui_ctx.clone());
         let settings = store::load_settings();
         theme::set(&settings.theme);
         install_theme(&cc.egui_ctx);
@@ -476,6 +481,8 @@ impl CyberApp {
             transfers: Vec::new(),
             show_downloads: false,
             doc_open: None,
+            close_check: None,
+            show_limit: HashMap::new(),
             outbox: HashSet::new(),
             delivered: HashSet::new(),
             ready_at: None,
@@ -1470,9 +1477,26 @@ impl CyberApp {
 impl eframe::App for CyberApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         crate::dev::stop_all();
+        let _ = self.handle.cmd_tx.send(Cmd::Quit);
+        // never linger as an invisible process
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(2500));
+            std::process::exit(0);
+        });
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Close the audio stream of a finished interface sound right away: an
+        // open (silent) output stream kept a sound thread busy at 100 % CPU.
+        if !self.sfx.is_empty() {
+            self.sfx.retain(|p| !p.state.finished());
+            if !self.sfx.is_empty() {
+                ctx.request_repaint_after(Duration::from_millis(250));
+            }
+        }
+        if crate::single::take_show() {
+            self.hidden = false;
+        }
         self.drain_events();
         self.drain_papers();
         // friends and ages change: weigh reports again now and then
@@ -1510,7 +1534,7 @@ impl eframe::App for CyberApp {
             self.doc_overlay(ctx);
             self.pdf_overlay(ctx);
             self.draw_toast(ctx);
-            ctx.request_repaint_after(Duration::from_millis(100));
+            ctx.request_repaint_after(Duration::from_secs(1));
             return;
         } else if self.monitor.is_some() {
             self.monitor = None;
@@ -1610,7 +1634,9 @@ impl eframe::App for CyberApp {
         self.draw_toast(ctx);
         self.draw_tour(ctx);
 
-        ctx.request_repaint_after(Duration::from_millis(100));
+        // Nothing moves on its own: redraw once a second (clocks, "online" dots);
+        // network events and input wake the window immediately.
+        ctx.request_repaint_after(Duration::from_secs(1));
     }
 }
 
@@ -1646,11 +1672,11 @@ impl CyberApp {
                         {
                             let k = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.15);
                             let p = ui.painter();
-                            if self.friends.is_empty() {
+                            if self.friends.is_empty() && self.started.elapsed().as_secs() < 20 {
                                 let t = self.started.elapsed().as_secs_f32();
                                 let ph = (t * 0.7) % 1.0;
                                 p.rect_stroke(r.expand(2.0 + ph * 6.0), Rounding::same(16.0 + ph * 4.0), Stroke::new(2.0, th().green.gamma_multiply(1.0 - ph)));
-                                ui.ctx().request_repaint_after(Duration::from_millis(50));
+                                ui.ctx().request_repaint_after(Duration::from_millis(80));
                             }
                             p.rect_filled(r.expand(2.0 * k), Rounding::same(14.0), th().green);
                             plus_glyph(p, r.center(), 11.0, Color32::WHITE);
@@ -2319,11 +2345,16 @@ impl CyberApp {
         self.conversation_banner(ui, ch);
         let avail = ui.available_height() - input_h;
         // (message, what to show after edits); deleted messages are left out
+        // Lay out only the latest messages: drawing thousands every frame made
+        // the window (and the whole laptop) slow. Older ones load on request.
+        let limit = *self.show_limit.entry(ch.clone()).or_insert(SHOW_MSGS);
+        let total = self.views.get(ch).map(|v| v.msgs.len()).unwrap_or(0);
         let msgs: Vec<(ChatEvent, cybercord_node::history::Resolved)> = self
             .views
             .get(ch)
-            .map(|v| v.msgs.iter().map(|m| (m.clone(), cybercord_node::history::resolve(m, &v.edits))).filter(|(_, r)| !r.deleted).collect())
+            .map(|v| v.msgs[v.msgs.len().saturating_sub(limit)..].iter().map(|m| (m.clone(), cybercord_node::history::resolve(m, &v.edits))).filter(|(_, r)| !r.deleted).collect())
             .unwrap_or_default();
+        let more = total.saturating_sub(limit);
         if self.confirm_delete.as_ref().map(|(_, t)| t.elapsed() > Duration::from_secs(4)).unwrap_or(false) {
             self.confirm_delete = None;
         }
@@ -2334,6 +2365,13 @@ impl CyberApp {
             if msgs.is_empty() {
                 ui.add_space(8.0);
                 ui.colored_label(th().ink2, self.t("no_messages"));
+            }
+            if more > 0 {
+                ui.vertical_centered(|ui| {
+                    if ui.small_button(self.t("show_older").replace("{n}", &more.to_string())).clicked() {
+                        *self.show_limit.entry(ch.clone()).or_insert(SHOW_MSGS) += SHOW_MSGS;
+                    }
+                });
             }
             for (m, r) in &msgs {
                 let mine = if m.from.is_empty() { m.name == self.self_name } else { m.from == self.self_id };
@@ -5623,6 +5661,9 @@ const GUIDE: &[(&str, &[u8], &str, &str)] = &[
     ("g6", include_bytes!("../assets/guide/guide-6-voice.png"), "g6_h", "g6_b"),
 ];
 
+/// Messages drawn at once in a chat (more on request).
+const SHOW_MSGS: usize = 120;
+
 #[derive(Default)]
 struct Icons {
     map: HashMap<&'static str, egui::TextureHandle>,
@@ -6707,6 +6748,11 @@ impl CyberApp {
         ui.add_space(22.0);
         ui.label(RichText::new(self.t("sens_h").to_uppercase()).color(c.ink2).size(12.0).b());
         ui.add_space(4.0);
+        let dn = self.t("denoise");
+        if ui.checkbox(&mut self.settings.denoise, dn).on_hover_text(self.t("denoise_tip")).changed() {
+            self.settings.apply_levels();
+            store::save_settings(&self.settings);
+        }
         let auto_label = self.t("sens_auto");
         if ui.checkbox(&mut self.settings.sens_auto, auto_label).changed() {
             levels_changed = true;
@@ -7325,7 +7371,7 @@ fn spawn_event_pump(rx: std::sync::mpsc::Receiver<UiEvent>, tx: std::sync::mpsc:
                 if tx.send(ev).is_err() {
                     return;
                 }
-                ctx.request_repaint();
+                ctx.request_repaint_after(Duration::from_millis(40));
             }
         })
         .ok();
@@ -7509,20 +7555,40 @@ impl CyberApp {
             self.refresh_tray(true);
         }
         let quitting = self.quitting.load(std::sync::atomic::Ordering::SeqCst);
+        // Wayland cannot hide a window, and some compositors (Hyprland, Sway)
+        // ignore "minimize": closing used to do nothing there at all. So: hide
+        // into a tray only where hiding works; otherwise try to minimize and, if
+        // the window is still in front a moment later, really quit.
+        if let Some(at) = self.close_check {
+            if at.elapsed() >= Duration::from_millis(600) {
+                self.close_check = None;
+                if ctx.input(|i| i.viewport().focused) == Some(true) && !ctx.input(|i| i.viewport().minimized.unwrap_or(false)) {
+                    self.quit_now(ctx);
+                }
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+        }
         if ctx.input(|i| i.viewport().close_requested()) && !quitting && self.settings.background {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            if self.tray.is_some() {
+            let wayland = cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some() && std::env::var("WINIT_UNIX_BACKEND").map(|b| b != "x11").unwrap_or(true);
+            if self.tray.is_some() && !wayland {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
                 self.hidden = true;
                 if !self.bg_hint_shown && self.settings.notify {
                     self.bg_hint_shown = true;
                     notify_desktop(self.t("notif_bg_title"), self.t("notif_bg_body"));
                 }
-            } else {
+            } else if self.tray.is_some() || !wayland {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                self.close_check = Some(Instant::now());
+            } else {
+                // no tray and no way to step aside: quit
+                self.quit_now(ctx);
             }
         } else if ctx.input(|i| i.viewport().close_requested()) {
-            let _ = self.handle.cmd_tx.send(Cmd::Quit);
+            self.quit_now(ctx);
         }
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
@@ -7532,6 +7598,20 @@ impl CyberApp {
             n.lang = self.lang;
         }
         self.refresh_tray(false);
+    }
+
+    /// Quit for real: stop the node and the helper processes, close the window,
+    /// and make sure the process ends even if something hangs.
+    fn quit_now(&mut self, ctx: &egui::Context) {
+        self.quitting.store(true, std::sync::atomic::Ordering::SeqCst);
+        crate::dev::stop_all();
+        self.sfx.clear();
+        let _ = self.handle.cmd_tx.send(Cmd::Quit);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(2500));
+            std::process::exit(0);
+        });
     }
 
     /// Settings → Background & tray.
@@ -7545,6 +7625,11 @@ impl CyberApp {
         }
         if self.tray.is_none() {
             ui.colored_label(Color32::from_rgb(0xE5, 0xA5, 0x0A), RichText::new(self.t("bg_no_tray")).small());
+        }
+        ui.add_space(6.0);
+        if ui.add(egui::Button::new(RichText::new(self.t("quit_app")).color(th().red)).fill(th().card).rounding(Rounding::same(8.0))).on_hover_text(self.t("quit_app_tip")).clicked() {
+            let ctx = ui.ctx().clone();
+            self.quit_now(&ctx);
         }
         ui.add_space(6.0);
         let l = self.t("bg_autostart");
@@ -7667,6 +7752,9 @@ fn web_page(name: &str) -> Option<String> {
     script.push_str(three);
     script.push_str("</script>");
     let face = ["<style>@font-face{font-family:Montserrat;font-weight:400;src:url(data:font/ttf;base64,", &font, ") format('truetype')}</style></head>"].concat();
+    // No requests to anyone: drop web-font links (Google Fonts would see the
+    // user's address); the pages fall back to system fonts, Montserrat is inline.
+    let html: String = html.lines().filter(|l| !l.contains("fonts.googleapis.com") && !l.contains("fonts.gstatic.com")).collect::<Vec<_>>().join("\n");
     Some(html.replacen(THREE_CDN, &script, 1).replacen("</head>", &face, 1))
 }
 
@@ -7832,6 +7920,8 @@ mod web_tests {
         for name in ["atom-generator", "seed-generator"] {
             let p = super::web_page(name).unwrap();
             assert!(!p.contains("cdnjs.cloudflare.com"), "{name}: three.js still from the internet");
+            assert!(!p.contains("googleapis") && !p.contains("gstatic"), "{name}: fonts from Google");
+            assert!(!p.contains("https://cdn") && !p.contains("unpkg.com"), "{name}: a script from the internet");
             assert!(p.contains("THREE"), "{name}: three.js missing");
             assert!(p.contains("font-family:Montserrat"), "{name}: brand font missing");
             assert!(p.len() > 600_000);

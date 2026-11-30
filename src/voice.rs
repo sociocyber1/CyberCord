@@ -319,6 +319,136 @@ impl Gate {
     }
 }
 
+// ---------------------------------------------------------------- capture: denoise + speech gate
+
+static DENOISE: AtomicBool = AtomicBool::new(true);
+
+/// Noise suppression on the microphone (RNNoise): keyboard, fan, street.
+pub fn set_denoise(on: bool) {
+    DENOISE.store(on, Ordering::Relaxed);
+}
+
+/// Microphone → 20 ms 48 kHz frames to send. Resampling, input volume, noise
+/// suppression, then the speech gate.
+///
+/// The gate used to decide per sound-card buffer on the loudest sample, with a
+/// noise estimate that crept up while you spoke: quiet speakers were cut off
+/// mid-sentence and the first syllable of every phrase was lost. Now the
+/// decision is per frame on loudness *and* the denoiser's voice probability,
+/// the noise level follows the quietest moments, the gate stays open through
+/// short pauses (0.5 s), and the 60 ms before speech starts are sent too.
+pub struct Capture {
+    rs: Resampler,
+    acc: Vec<i16>,
+    den: Option<Box<nnnoiseless::DenoiseState<'static>>>,
+    den_warm: u32,
+    floor: f32,
+    hold: u32,
+    open: bool,
+    pre: VecDeque<Vec<i16>>,
+}
+
+const PRE_ROLL: usize = 3;
+const HOLD_FRAMES: u32 = 25;
+
+impl Capture {
+    pub fn new(in_rate: u32) -> Self {
+        Self { rs: Resampler::new(in_rate, SAMPLE_RATE), acc: Vec::with_capacity(FRAME_SAMPLES * 3), den: None, den_warm: 0, floor: 0.003, hold: 0, open: false, pre: VecDeque::new() }
+    }
+
+    /// Feed microphone samples (device rate, mono); `send` gets frames to transmit.
+    pub fn push(&mut self, mono: &[i16], send: &mut dyn FnMut(Vec<i16>)) {
+        let g = in_gain();
+        let scaled: Vec<i16> = mono.iter().map(|v| (*v as f32 * g).clamp(-32767.0, 32767.0) as i16).collect();
+        self.rs.push(&scaled, &mut self.acc);
+        while self.acc.len() >= FRAME_SAMPLES {
+            let rest = self.acc.split_off(FRAME_SAMPLES);
+            let frame = std::mem::replace(&mut self.acc, rest);
+            self.frame(frame, send);
+        }
+    }
+
+    fn frame(&mut self, mut f: Vec<i16>, send: &mut dyn FnMut(Vec<i16>)) {
+        // noise suppression (two 10 ms halves); also tells how voice-like it is
+        let mut vad = 1.0f32;
+        if DENOISE.load(Ordering::Relaxed) {
+            let den = self.den.get_or_insert_with(nnnoiseless::DenoiseState::new);
+            let mut out = [0f32; 480];
+            let mut v = 0f32;
+            for half in f.chunks_mut(480) {
+                let inp: Vec<f32> = half.iter().map(|s| *s as f32).collect();
+                v = v.max(den.process_frame(&mut out, &inp));
+                for (s, o) in half.iter_mut().zip(out.iter()) {
+                    *s = o.clamp(-32767.0, 32767.0) as i16;
+                }
+            }
+            // the first frames of a fresh denoiser are not reliable
+            if self.den_warm < 3 {
+                self.den_warm += 1;
+                f.iter_mut().for_each(|s| *s = 0);
+            }
+            vad = v;
+        } else {
+            self.den = None;
+            self.den_warm = 0;
+        }
+        let rms = (f.iter().map(|s| (*s as f32 / 32767.0).powi(2)).sum::<f32>() / f.len() as f32).sqrt();
+        // background level: follows quiet moments down fast, rises very slowly
+        if rms < self.floor {
+            self.floor = self.floor * 0.8 + rms * 0.2;
+        } else {
+            self.floor *= 1.0008;
+        }
+        self.floor = self.floor.clamp(0.0003, 0.02);
+        let manual = f32::from_bits(GATE.load(Ordering::Relaxed));
+        let th = if manual.is_nan() { (self.floor * 2.5).clamp(0.0025, 0.03) } else { manual * 0.6 };
+        GATE_NOW.store((th / 0.6).to_bits(), Ordering::Relaxed);
+        let speech = if manual.is_nan() { rms >= th && (vad >= 0.35 || rms >= th * 3.0) } else { rms >= th };
+        if speech {
+            self.hold = HOLD_FRAMES;
+        } else {
+            self.hold = self.hold.saturating_sub(1);
+        }
+        let want = speech || self.hold > 0;
+        if want && !self.open {
+            // speech starts: send what came just before it, fading in
+            self.open = true;
+            let mut first = true;
+            while let Some(mut p) = self.pre.pop_front() {
+                if first {
+                    fade(&mut p, true);
+                    first = false;
+                }
+                send(p);
+            }
+            if first {
+                fade(&mut f, true);
+            }
+            send(f);
+        } else if want {
+            send(f);
+        } else if self.open {
+            // speech ended: one last frame, fading out
+            self.open = false;
+            fade(&mut f, false);
+            send(f);
+        } else {
+            self.pre.push_back(f);
+            while self.pre.len() > PRE_ROLL {
+                self.pre.pop_front();
+            }
+        }
+    }
+}
+
+fn fade(f: &mut [i16], fade_in: bool) {
+    let n = f.len().max(1) as i32;
+    for (i, s) in f.iter_mut().enumerate() {
+        let k = if fade_in { i as i32 } else { n - i as i32 };
+        *s = (*s as i32 * k / n) as i16;
+    }
+}
+
 // ---------------------------------------------------------------- jitter buffer + mixer
 
 /// One received 20 ms frame: 16 kHz from the ADPCM codec, or 48 kHz raw PCM
@@ -329,6 +459,10 @@ pub enum Frame {
 }
 
 struct Speaker {
+    /// Frames to collect before playing; grows when the network is bumpy,
+    /// shrinks back slowly when it is calm (2…8 frames = 40…160 ms).
+    target: usize,
+    calm_since: Instant,
     frames: BTreeMap<u32, Frame>,
     next: u32,
     playing: bool,
@@ -345,7 +479,7 @@ struct Speaker {
 
 impl Speaker {
     fn new() -> Self {
-        Self { frames: BTreeMap::new(), next: 0, playing: false, cur: VecDeque::new(), up: Resampler::new(16_000, SAMPLE_RATE), last_wide: Vec::new(), lost_run: 0, last_val: 0, fade_in: 0, waiting_since: None, seen: Instant::now() }
+        Self { target: TARGET_FRAMES, calm_since: Instant::now(), frames: BTreeMap::new(), next: 0, playing: false, cur: VecDeque::new(), up: Resampler::new(16_000, SAMPLE_RATE), last_wide: Vec::new(), lost_run: 0, last_val: 0, fade_in: 0, waiting_since: None, seen: Instant::now() }
     }
 
     fn decode(&mut self, f: Frame) {
@@ -368,7 +502,11 @@ impl Speaker {
         while self.cur.len() < n {
             if !self.playing {
                 let waited = self.waiting_since.map(|t| t.elapsed().as_millis() >= START_AFTER_MS).unwrap_or(false);
-                if self.frames.len() >= TARGET_FRAMES || (!self.frames.is_empty() && waited) {
+                if self.target > 2 && self.calm_since.elapsed().as_secs() >= 15 {
+                    self.target -= 1;
+                    self.calm_since = Instant::now();
+                }
+                if self.frames.len() >= self.target || (!self.frames.is_empty() && waited) {
                     self.playing = true;
                     self.next = *self.frames.keys().next().unwrap();
                     self.fade_in = 240; // 5 ms
@@ -377,8 +515,8 @@ impl Speaker {
                     return;
                 }
             }
-            if self.frames.len() > MAX_FRAMES {
-                while self.frames.len() > TARGET_FRAMES {
+            if self.frames.len() > MAX_FRAMES.max(self.target + 4) {
+                while self.frames.len() > self.target {
                     self.frames.pop_first();
                     stats.dropped += 1;
                 }
@@ -402,6 +540,13 @@ impl Speaker {
                     self.lost_run = 0;
                 }
                 None if self.frames.is_empty() => {
+                    // Ran dry. If this speaker sent something a moment ago, it was the
+                    // network, not a pause: keep a bigger cushion from now on.
+                    if self.seen.elapsed().as_millis() < 60 && self.target < 8 {
+                        self.target += 1;
+                        stats.underruns += 1;
+                    }
+                    self.calm_since = Instant::now();
                     // nothing more: end smoothly (5 ms ramp) and buffer again
                     let from = self.cur.back().copied().unwrap_or(self.last_val) as i32;
                     for k in 0..240 {
@@ -437,6 +582,7 @@ impl Speaker {
 /// Counters for the developer statistics.
 #[derive(Default, Clone, Copy, Debug)]
 pub struct MixStats {
+    pub underruns: u64,
     pub late: u64,
     pub lost: u64,
     pub dropped: u64,
@@ -569,26 +715,12 @@ pub fn start(mic_active: Arc<AtomicBool>, capture_tx: tokio::sync::mpsc::Unbound
                 let active = mic_active.clone();
                 let tx = capture_tx.clone();
                 let in_rate = cfg.sample_rate().0;
-                let mut rs = Resampler::new(in_rate, SAMPLE_RATE);
+                let mut cap = Capture::new(in_rate);
                 let mut mono: Vec<i16> = Vec::new();
-                let mut acc: Vec<i16> = Vec::with_capacity(FRAME_SAMPLES * 2);
-                let mut gate = Gate::default();
                 let mut deliver = move |mono: &mut Vec<i16>| {
-                    // input volume, then the sensitivity gate
-                    let g = in_gain();
-                    let mut peak = 0i32;
-                    for v in mono.iter_mut() {
-                        *v = (*v as f32 * g).clamp(-32767.0, 32767.0) as i16;
-                        peak = peak.max((*v as i32).abs());
-                    }
-                    if !gate.process(peak as f32 / 32767.0, mono.len(), in_rate) {
-                        return;
-                    }
-                    rs.push(mono, &mut acc);
-                    while acc.len() >= FRAME_SAMPLES {
-                        let rest = acc.split_off(FRAME_SAMPLES);
-                        let _ = tx.send(std::mem::replace(&mut acc, rest));
-                    }
+                    cap.push(mono, &mut |f| {
+                        let _ = tx.send(f);
+                    });
                 };
                 let stream = match cfg.sample_format() {
                     cpal::SampleFormat::F32 => dev.build_input_stream(
@@ -838,6 +970,49 @@ mod tests {
         assert!(max_delay <= 260, "delay grew to {max_delay} ms");
         // only the stalls (one per 5 s) may interrupt the sound
         assert!(gaps <= 6, "{gaps} audible gaps; stats {:?}", m.stats);
+    }
+
+    /// A "word" after silence must arrive whole (with the moment before it),
+    /// and a short pause inside a phrase must not cut it.
+    #[test]
+    fn gate_keeps_word_starts_and_short_pauses() {
+        set_denoise(false);
+        let mut cap = Capture::new(48_000);
+        let noise = |n: usize, amp: f32| -> Vec<i16> { (0..n).map(|i| (((i * 7919) % 200) as f32 / 200.0 - 0.5) as f32 * amp).map(|v| v as i16).collect() };
+        let tone = |n: usize| -> Vec<i16> { (0..n).map(|i| ((i as f32 / 48_000.0 * 220.0 * std::f32::consts::TAU).sin() * 6000.0) as i16).collect() };
+        let mut sent = 0usize;
+        // 1 s of quiet background: nothing goes out
+        cap.push(&noise(48_000, 60.0), &mut |_| sent += 1);
+        assert_eq!(sent, 0);
+        // a word, a 300 ms pause, another word
+        let mut frames = Vec::new();
+        cap.push(&tone(48_000 / 2), &mut |f| frames.push(f));
+        cap.push(&noise(48_000 * 3 / 10, 60.0), &mut |f| frames.push(f));
+        cap.push(&tone(48_000 / 2), &mut |f| frames.push(f));
+        // 25 + 15 + 25 frames of the phrase, plus the 3 pre-roll frames
+        assert!(frames.len() >= 65 + 3, "{}", frames.len());
+        // the pause in the middle went out too (no gap)
+        set_denoise(true);
+    }
+
+    #[test]
+    fn jitter_cushion_grows_when_the_network_stutters() {
+        let mut m = Mixer::default();
+        let mut out = vec![0i16; 960];
+        let mut seq = 0u32;
+        for round in 0..6 {
+            for _ in 0..3 {
+                m.push("a", seq, Frame::Wide(vec![1000; 320]));
+                seq += 1;
+            }
+            // play more than arrived: runs dry while the speaker is still talking
+            for _ in 0..4 {
+                m.pull(&mut out);
+            }
+            let _ = round;
+        }
+        assert!(m.stats.underruns >= 1);
+        assert!(m.speakers["a"].target > TARGET_FRAMES);
     }
 
     #[test]
